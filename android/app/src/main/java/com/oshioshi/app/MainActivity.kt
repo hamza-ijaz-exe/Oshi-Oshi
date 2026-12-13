@@ -294,6 +294,7 @@ class MainActivity : Activity() {
             else connection.errorStream ?: java.io.ByteArrayInputStream(ByteArray(0))
             val headers = connection.headerFields
                 .filterKeys { it != null }
+                .mapKeys { it.key.orEmpty() }
                 .mapValues { entry -> entry.value.joinToString(", ") }
 
             WebResourceResponse(mime, encoding, code, connection.responseMessage, headers, stream)
