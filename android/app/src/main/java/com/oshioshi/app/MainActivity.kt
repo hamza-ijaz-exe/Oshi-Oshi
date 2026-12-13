@@ -17,7 +17,6 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -207,7 +206,9 @@ class MainActivity : Activity() {
         try {
             val manager = CookieManager.getInstance()
             manager.setAcceptCookie(true)
-            manager.setCookie(serverUrl, "oshi_app=${mintAccessCookie()}; Path=/; Max-Age=86400")
+            // 30 days: the app re-mints it on every launch, and a long-lived
+            // cookie means an in-app reload can never expire out from under us.
+            manager.setCookie(serverUrl, "oshi_app=${mintAccessCookie()}; Path=/; Max-Age=2592000")
             manager.flush()
         } catch (_: Exception) {
             // The header path below still authenticates if cookie storage is blocked.
@@ -247,14 +248,6 @@ class MainActivity : Activity() {
         webView.setBackgroundColor(Color.parseColor("#0D0F14"))
         webView.webViewClient = object : WebViewClient() {
 
-            // Every request to our host also carries the header, which covers
-            // anything a cookie cannot (and keeps curl-style probes out).
-            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                val url = request?.url?.toString() ?: return null
-                if (!url.startsWith(serverUrl)) return null
-                return interceptWithHeaders(request)
-            }
-
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 offlineView.visibility = View.GONE
@@ -283,38 +276,6 @@ class MainActivity : Activity() {
         offlineView.visibility = View.GONE
         reasonView.visibility = View.GONE
         webView.loadUrl(serverUrl)
-    }
-
-    /**
-     * Re-issues same-host GETs with the native client headers. POST bodies are
-     * not available to WebView, so API writes rely on the signed cookie instead;
-     * this path only guarantees static assets are never gated out.
-     */
-    private fun interceptWithHeaders(request: WebResourceRequest): WebResourceResponse? {
-        if (!request.method.equals("GET", ignoreCase = true)) return null
-        return try {
-            val connection = URL(request.url.toString()).openConnection() as HttpURLConnection
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("X-Oshi-App-Key", APP_KEY)
-            connection.setRequestProperty("X-Oshi-Client", "android")
-            connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-
-            val code = connection.responseCode
-            val mime = (connection.contentType ?: "text/html").substringBefore(";")
-            val encoding = connection.contentEncoding ?: "utf-8"
-            val stream = if (code in 200..299) connection.inputStream
-            else connection.errorStream ?: java.io.ByteArrayInputStream(ByteArray(0))
-            val headers = connection.headerFields
-                .filterKeys { it != null }
-                .mapKeys { it.key.orEmpty() }
-                .mapValues { entry -> entry.value.joinToString(", ") }
-
-            WebResourceResponse(mime, encoding, code, connection.responseMessage, headers, stream)
-        } catch (_: Exception) {
-            null // fall back to WebView's own fetch; cookie still authenticates
-        }
     }
 
     private fun showOffline(reason: String) {

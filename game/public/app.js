@@ -1289,8 +1289,10 @@ async function api(path, options = {}) {
     try { data = JSON.parse(text); } catch (_) { data = null; }
   }
   if (response.status === 401 && auth) {
-    loseSession();
-    const error = new Error('Session ended. Sign in again.');
+    // Surface the server's own reason (expired session, forced logout, ban...)
+    // instead of a generic one that hides what actually happened.
+    loseSession(data?.error || 'Session ended. Sign in again.');
+    const error = new Error(data?.error || 'Session ended. Sign in again.');
     error.status = 401;
     throw error;
   }
@@ -1402,7 +1404,7 @@ function enterApp(payload) {
   setView('dashboard', { navKey: 'dashboard' });
 }
 
-function loseSession() {
+function loseSession(message = 'Session ended. Sign in again.') {
   state.token = null;
   state.user = null;
   state.bootstrap = null;
@@ -1410,7 +1412,7 @@ function loseSession() {
   stopChatPoll();
   stopSocialPoll();
   closeModal();
-  showLogin('Session ended. Sign in again.');
+  showLogin(message);
 }
 
 async function loadBootstrap() {
