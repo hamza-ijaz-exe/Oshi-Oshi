@@ -227,7 +227,10 @@ class MainActivity : Activity() {
             displayZoomControls = false
             setSupportZoom(false)
             cacheMode = WebSettings.LOAD_DEFAULT
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBLE
+            // mixedContentMode intentionally left at the platform default
+            // (MIXED_CONTENT_NEVER_ALLOW). The game origin and every asset are
+            // same-origin, so nothing is ever blocked — and if the server later
+            // moves to HTTPS, plain-HTTP subresources stay refused.
             setSupportMultipleWindows(false)
         }
         webView.setBackgroundColor(Color.parseColor("#0D0F14"))
