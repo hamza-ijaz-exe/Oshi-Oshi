@@ -1,0 +1,79 @@
+name: Android smoke test (emulator)
+
+# Installs the APK on a clean Android emulator and launches it. Catches
+# startup crashes automatically instead of waiting for a device report.
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Launch APK on emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java (Temurin 17)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        working-directory: android
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install and launch on a clean device
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          disable-animations: true
+          cores: 2
+          ram-size: 2048M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            set -e
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -n com.oshioshi.app/.MainActivity
+            sleep 15
+
+            echo "----- process check -----"
+            PID=$(adb shell pidof -s com.oshioshi.app | tr -d '\r' || true)
+            echo "pid=${PID:-DEAD}"
+
+            echo "----- logcat (errors + OshiOshi) -----"
+            adb logcat -d -v time > /tmp/full-logcat.txt || true
+            grep -E "AndroidRuntime|OshiOshi|System.err" /tmp/full-logcat.txt | tail -n 120 || true
+
+            if [ -z "$PID" ]; then
+              echo "::error::The app process died on launch (immediate crash)."
+              exit 1
+            fi
+            if grep -q "FATAL EXCEPTION" /tmp/full-logcat.txt; then
+              echo "::error::Uncaught exception during launch."
+              exit 1
+            fi
+            if grep -q "E/OshiOshi" /tmp/full-logcat.txt; then
+              echo "::error::OshiOshi logged a startup/crash error (see log above)."
+              exit 1
+            fi
+            echo "NO_CRASH - app stayed alive"

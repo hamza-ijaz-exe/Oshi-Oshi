@@ -68,23 +68,31 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enterImmersiveMode()
-        setContentView(R.layout.activity_main)
+        try {
+            enterImmersiveMode()
+            setContentView(R.layout.activity_main)
 
-        prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        webView = findViewById(R.id.webview)
-        offlineView = findViewById(R.id.offline)
-        reasonView = findViewById(R.id.offline_reason)
+            prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+            webView = findViewById(R.id.webview)
+            offlineView = findViewById(R.id.offline)
+            reasonView = findViewById(R.id.offline_reason)
 
-        findViewById<Button>(R.id.retry).setOnClickListener { loadGame() }
-        findViewById<Button>(R.id.change_server).setOnClickListener { promptForServerUrl() }
+            findViewById<Button>(R.id.retry).setOnClickListener { loadGame() }
+            findViewById<Button>(R.id.change_server).setOnClickListener { promptForServerUrl() }
 
-        val saved = prefs.getString(KEY_URL, null) ?: getString(R.string.server_default)
-        if (saved.isNullOrBlank()) {
-            promptForServerUrl()
-        } else {
-            serverUrl = saved
-            loadGame()
+            val saved = prefs.getString(KEY_URL, null) ?: getString(R.string.server_default)
+            if (saved.isNullOrBlank()) {
+                promptForServerUrl()
+            } else {
+                serverUrl = saved
+                loadGame()
+            }
+        } catch (t: Throwable) {
+            // Never die silently: render the stack on screen so it can be read
+            // straight off the phone without adb.
+            android.util.Log.e("OshiOshi", "onCreate failed", t)
+            (application as? OshiApp)?.showStartupError(this, t)
+                ?: throw t
         }
     }
 

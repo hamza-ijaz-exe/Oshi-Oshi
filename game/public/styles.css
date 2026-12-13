@@ -132,9 +132,11 @@ select.input option { background: #171b24; }
 /* Login */
 .login-screen { position: fixed; inset: 0; z-index: 50; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(430px, .8fr); overflow: auto; background: var(--bg-deep); }
 /* Subtle lock button, top-right of the login screen, that opens the
-   Moderation Console (/moderation.html). Password-gated server-side. */
+   Moderation Console (/moderation.html). Password-gated server-side.
+   z-index must beat .login-panel (z-index:5), or the click lands on the
+   panel and nothing happens. */
 .mod-entry {
-  position: absolute; top: 16px; right: 16px; z-index: 3;
+  position: absolute; top: 16px; right: 16px; z-index: 8;
   display: grid; place-items: center; width: 34px; height: 34px;
   border: 1px solid var(--line); border-radius: 10px;
   background: rgba(255,255,255,.03); color: var(--muted-2);
