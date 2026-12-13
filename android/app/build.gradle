@@ -6,10 +6,12 @@ plugins {
 // NOTE: the keystore is intentionally committed. It is a self-distribution
 // signature (keeps APK upgrades installable over each other), not a Play Store
 // secret. Rotate it only if you accept one reinstall for every player.
-def keystoreFile = file("../keystore/oshi.p12")
-def keystorePassword = "oshioshi-release"
-def keyAlias = "oshioshi"
-def keyPassword = "oshioshi-release"
+// (Names are prefixed on purpose: a bare `keyAlias`/`keyPassword` shadows the
+// SigningConfig property and Groovy then tries to call the String as a closure.)
+def releaseStoreFile = file("../keystore/oshi.p12")
+def releaseStorePassword = "oshioshi-release"
+def releaseKeyAlias = "oshioshi"
+def releaseKeyPassword = "oshioshi-release"
 
 android {
     namespace 'com.oshioshi.app'
@@ -25,12 +27,12 @@ android {
 
     signingConfigs {
         release {
-            if (keystoreFile.exists()) {
-                storeFile keystoreFile
+            if (releaseStoreFile.exists()) {
+                storeFile releaseStoreFile
                 storeType 'pkcs12'
-                storePassword keystorePassword
-                keyAlias keyAlias
-                keyPassword keyPassword
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
             }
         }
     }
@@ -39,7 +41,7 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            if (keystoreFile.exists()) {
+            if (releaseStoreFile.exists()) {
                 signingConfig signingConfigs.release
             }
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
