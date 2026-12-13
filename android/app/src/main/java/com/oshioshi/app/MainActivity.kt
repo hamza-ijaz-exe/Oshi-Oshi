@@ -79,7 +79,7 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.retry).setOnClickListener { loadGame() }
         findViewById<Button>(R.id.change_server).setOnClickListener { promptForServerUrl() }
 
-        val saved = prefs.getString(KEY_URL, null)
+        val saved = prefs.getString(KEY_URL, null) ?: getString(R.string.server_default)
         if (saved.isNullOrBlank()) {
             promptForServerUrl()
         } else {
@@ -138,7 +138,7 @@ class MainActivity : Activity() {
         val input = EditText(this).apply {
             hint = getString(R.string.server_hint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(prefs.getString(KEY_URL, "") ?: "")
+            setText(prefs.getString(KEY_URL, null) ?: getString(R.string.server_default))
             setSelection(text.length)
             setTextColor(Color.parseColor("#F2F5FA"))
             setHintTextColor(Color.parseColor("#687183"))

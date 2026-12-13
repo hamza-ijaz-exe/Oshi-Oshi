@@ -6,7 +6,8 @@
     <string name="offline_title">Can\'t reach the server</string>
     <string name="offline_body">The game server is not responding. Check your connection, then retry — your progress is safe on the server.</string>
     <string name="server_prompt">Game server address</string>
-    <string name="server_hint">https://your-server.example.com</string>
+    <string name="server_default">http://78.154.103.25:14094</string>
+    <string name="server_hint">http://78.154.103.25:14094</string>
     <string name="update_title">Update available</string>
     <string name="update_body">A newer app version (%1$s) is available. Server content already updates live — this is only for the app itself.</string>
     <string name="update_open">DOWNLOAD</string>

@@ -1,5 +1,5 @@
 {
-  "appUrl": "http://127.0.0.1:3000",
+  "appUrl": "http://78.154.103.25:14094",
   "windowedFallback": { "width": 1280, "height": 800 },
   "allowDevTools": false,
   "confirmQuit": true,
