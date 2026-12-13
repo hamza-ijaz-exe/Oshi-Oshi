@@ -43,14 +43,23 @@ def node_candidates():
     found = shutil.which("node")
     if found:
         yield found
+    if RUNTIME_DIR.exists():
+        # Extracted layout is .runtime/node-v24.x.x-<platform>-<arch>/bin/node
+        # (and node.exe on Windows), so match by filename rather than by the
+        # exact directory name.
+        for candidate in sorted(RUNTIME_DIR.rglob("node*")):
+            if candidate.is_file() and candidate.name in ("node", "node.exe"):
+                yield str(candidate)
     for candidate in (
-        RUNTIME_DIR / NODE_VERSION / "bin" / "node",
-        RUNTIME_DIR / "bin" / "node",
         Path("/usr/local/bin/node"),
         Path("/usr/bin/node"),
     ):
         if candidate.exists():
             yield str(candidate)
+
+
+def node_bin_dir(node: str) -> str:
+    return str(Path(node).resolve().parent)
 
 
 def node_major(path: str) -> int:
@@ -123,21 +132,50 @@ def download_node() -> Path:
     raise RuntimeError("Node download succeeded but no node binary was found.")
 
 
-def ensure_dependencies(node: str) -> None:
-    node_path = Path(node)
-    npm = node_path.parent / ("npm.cmd" if os.name == "nt" else "npm")
-    if not npm.exists():
-        npm = shutil.which("npm") or npm
+def find_npm_cli(node: str) -> Path | None:
+    """Locate npm's JS entry point next to the node we are using.
 
+    Layouts differ: Linux/macOS tarballs keep it at <root>/lib/node_modules/…,
+    Windows zips at <root>/node_modules/…, and a system node may sit in <root>/bin.
+    """
+    node_dir = Path(node).resolve().parent
+    for base in (node_dir, node_dir.parent, node_dir.parent.parent):
+        for candidate in (
+            base / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js",
+            base / "node_modules" / "npm" / "bin" / "npm-cli.js",
+        ):
+            if candidate.exists():
+                return candidate
+    return None
+
+
+def ensure_dependencies(node: str) -> None:
     marker = GAME_DIR / "node_modules" / "express" / "package.json"
     if marker.exists():
         log("dependencies already installed")
         return
 
-    log("installing app dependencies (npm install --omit=dev)")
-    env = {**os.environ, "npm_config_update_notifier": "false"}
+    node_path = Path(node).resolve()
+    # npm's launcher is a `#!/usr/bin/env node` script, so node's bin dir must
+    # be on PATH — otherwise the container reports "env: node: No such file".
+    env = {
+        **os.environ,
+        "PATH": f"{node_bin_dir(node)}{os.pathsep}{os.environ.get('PATH', '')}",
+        "npm_config_update_notifier": "false",
+    }
+
+    # Prefer invoking npm's JS entry point directly with our own node: that
+    # sidesteps shebang resolution entirely.
+    npm_cli = find_npm_cli(node)
+    if npm_cli:
+        command = [str(node_path), str(npm_cli)]
+    else:
+        npm = shutil.which("npm", path=env["PATH"]) or "npm"
+        command = [npm]
+
+    log(f"installing app dependencies ({' '.join(command[-2:])})")
     result = subprocess.run(
-        [str(npm), "install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"],
+        [*command, "install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"],
         cwd=str(GAME_DIR),
         env=env,
         timeout=FIRST_BOOT_TIMEOUT,
@@ -162,7 +200,7 @@ def server_env(node: str) -> dict:
     # outside the project directory).
     env.setdefault("TMPDIR", str(ROOT / ".tmp"))
     (ROOT / ".tmp").mkdir(parents=True, exist_ok=True)
-    env["PATH"] = f"{Path(node).parent}{os.pathsep}{env.get('PATH', '')}"
+    env["PATH"] = f"{node_bin_dir(node)}{os.pathsep}{env.get('PATH', '')}"
     return env
 
 
@@ -200,20 +238,25 @@ def run_server(node: str) -> int:
 
 def main() -> int:
     log(f"workspace: {ROOT}")
-    started = time.time()
-    try:
-        node = ensure_node()
-        ensure_dependencies(node)
-    except Exception as error:  # noqa: BLE001 - surface the reason and retry loop
-        log(f"bootstrap failed: {error}")
-        if time.time() - started < FIRST_BOOT_TIMEOUT:
-            log("retrying bootstrap in 15s")
-            time.sleep(15)
-            return main()
-        return 1
+    attempts = 0
+    while True:
+        attempts += 1
+        started = time.time()
+        try:
+            node = ensure_node()
+            ensure_dependencies(node)
+        except Exception as error:  # noqa: BLE001 - surface the reason and retry
+            log(f"bootstrap failed: {error}")
+            if attempts >= 5:
+                log("giving up after 5 bootstrap attempts")
+                return 1
+            delay = min(60, 15 * attempts)
+            log(f"retrying bootstrap in {delay}s")
+            time.sleep(delay)
+            continue
 
-    log(f"bootstrap finished in {time.time() - started:.1f}s")
-    return run_server(node)
+        log(f"bootstrap finished in {time.time() - started:.1f}s")
+        return run_server(node)
 
 
 if __name__ == "__main__":
