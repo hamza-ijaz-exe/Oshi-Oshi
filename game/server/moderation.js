@@ -610,7 +610,7 @@ function deleteChatAdmin(messageId, hard = false) {
 // Anime / Manga & Character Catalog
 // ---------------------------------------------------------------------------
 
-function listMedia({ q = '', type = 'ALL', source = 'ALL', page = 1, limit = 30 } = {}) {
+function listMedia({ q = '', type = 'ALL', source = 'ALL', page = 1, limit = 30, recent = false } = {}) {
   const pageNum = Math.max(1, Number(page) || 1);
   const pageSize = Math.min(80, Math.max(1, Number(limit) || 30));
   const offset = (pageNum - 1) * pageSize;
@@ -635,6 +635,11 @@ function listMedia({ q = '', type = 'ALL', source = 'ALL', page = 1, limit = 30 
   if (source === 'anilist' || source === 'dataset') {
     where.push('a.source = ?');
     params.push(source);
+  }
+  // "Recently added": anything that landed in the archive in the last 30 days.
+  if (recent) {
+    where.push('a.imported_at >= ?');
+    params.push(now() - 30 * 24 * 60 * 60 * 1000);
   }
 
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -855,6 +860,12 @@ function getEconomyOverview() {
     LEFT JOIN users u ON u.id = l.host_id
     ORDER BY l.updated_at DESC LIMIT 25
   `).all();
+  const transactions = db.prepare(`
+    SELECT t.id, t.currency, t.amount, t.reason, t.created_at, u.username, u.display_name
+    FROM transactions t
+    LEFT JOIN users u ON u.id = t.user_id
+    ORDER BY t.created_at DESC LIMIT 50
+  `).all();
   const recentPulls = db.prepare(`
     SELECT s.*, u.username, c.name_full
     FROM summon_log s
@@ -862,7 +873,29 @@ function getEconomyOverview() {
     LEFT JOIN characters c ON c.id = s.character_id
     ORDER BY s.created_at DESC LIMIT 30
   `).all();
-  return { serverTime: stamp, banners, auctions, listings, lobbies, recentPulls };
+  const pity = db.prepare(`
+    SELECT bp.user_id, bp.banner_id, bp.pulls, bp.legendary_pity, bp.hard_pity,
+           bp.guaranteed_featured, u.username, u.display_name, b.title
+    FROM banner_pity bp
+    JOIN users u ON u.id = bp.user_id
+    JOIN banners b ON b.id = bp.banner_id
+    WHERE b.active = 1 AND (bp.pulls > 0 OR bp.legendary_pity > 0 OR bp.guaranteed_featured = 1)
+    ORDER BY bp.guaranteed_featured DESC, bp.legendary_pity DESC, bp.hard_pity DESC
+    LIMIT 25
+  `).all();
+  return {
+    serverTime: stamp,
+    banners,
+    queue: listBannerQueue(),
+    slots: game.BANNER_SLOTS || [1, 2],
+    cost: game.BANNER_COST.ken,
+    pity,
+    auctions,
+    listings,
+    lobbies,
+    recentPulls,
+    transactions
+  };
 }
 
 function rotateBanners() {
@@ -872,26 +905,173 @@ function rotateBanners() {
   return { ok: true };
 }
 
-function createCustomBanner({ kind = 'ken', characterId, title, subtitle, days = 14 } = {}) {
-  const safeKind = kind === 'yen' ? 'yen' : 'ken';
+function createCustomBanner({ kind = 'ken', characterId, title, subtitle, days = 14, slot = 1 } = {}) {
   const char = game.getCharacter(Number(characterId));
   if (!char) throw codedError('Pick a valid character to feature.', 'NOT_FOUND');
+  const safeSlot = [1, 2].includes(Number(slot)) ? Number(slot) : 1;
   const durationDays = Math.max(1, Math.min(90, Math.trunc(Number(days) || 14)));
   const stamp = now();
-  const safeTitle = String(title || '').trim() || `${safeKind === 'yen' ? 'Aether' : 'Radiant'} Summon // ${char.name_full}`;
-  const safeSub = String(subtitle || '').trim() || `${safeKind.toUpperCase()}-SUMMON FEATURED PROTOCOL`;
+  const safeTitle = String(title || '').trim() || `${safeSlot === 2 ? 'Aether' : 'Radiant'} Summon // ${char.name_full}`;
+  const safeSub = String(subtitle || '').trim() || 'KEN-SUMMON FEATURED PROTOCOL';
   const desc = `Featured resonance: ${char.name_full}. Custom featured banner authored by moderation.`;
   let newId;
   tx(() => {
-    db.prepare('UPDATE banners SET active = 0 WHERE active = 1 AND kind = ?').run(safeKind);
+    db.prepare('UPDATE banners SET active = 0 WHERE active = 1 AND slot = ?').run(safeSlot);
     const info = db.prepare(`
-      INSERT INTO banners (kind, title, subtitle, description, featured_ids, starts_at, ends_at, active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-    `).run(safeKind, safeTitle, safeSub, desc, JSON.stringify([char.id]), stamp, stamp + durationDays * 86400000);
+      INSERT INTO banners (kind, title, subtitle, description, featured_ids, starts_at, ends_at, active, slot)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+    `).run('ken', safeTitle, safeSub, desc, JSON.stringify([char.id]), stamp, stamp + durationDays * 86400000, safeSlot);
     newId = Number(info.lastInsertRowid);
   });
-  live.pushEvent('moderation', { message: `Launched custom ${safeKind.toUpperCase()} banner featuring ${char.name_full}.` });
-  return { id: newId };
+  live.pushEvent('moderation', { message: `Launched custom KEN banner (slot ${safeSlot}) featuring ${char.name_full}.` });
+  return { id: newId, slot: safeSlot };
+}
+
+// ---------------------------------------------------------------------------
+// Banner queue: scheduled banners that go live when their slot frees up
+// ---------------------------------------------------------------------------
+
+function listBannerQueue() {
+  return db.prepare('SELECT * FROM banner_queue ORDER BY slot ASC, id ASC').all().map((row) => ({
+    ...row,
+    slot: Number(row.slot) || 1,
+    days: Number(row.days) || 14,
+    featured: JSON.parse(row.featured_ids || '[]')
+      .map((id) => game.getCharacter(id))
+      .filter(Boolean)
+      .map(game.characterPublic)
+  }));
+}
+
+function queueBanner({ characterId, title, subtitle, days = 14, slot = 1 } = {}) {
+  const char = game.getCharacter(Number(characterId));
+  if (!char) throw codedError('Pick a valid character to feature.', 'NOT_FOUND');
+  const safeSlot = [1, 2].includes(Number(slot)) ? Number(slot) : 1;
+  const durationDays = Math.max(1, Math.min(90, Math.trunc(Number(days) || 14)));
+  const info = db.prepare(`
+    INSERT INTO banner_queue (slot, kind, title, subtitle, description, featured_ids, days, created_at)
+    VALUES (?, 'ken', ?, ?, ?, ?, ?, ?)
+  `).run(
+    safeSlot,
+    String(title || '').trim() || `${safeSlot === 2 ? 'Aether' : 'Radiant'} Summon // ${char.name_full}`,
+    String(subtitle || '').trim() || 'KEN-SUMMON FEATURED PROTOCOL',
+    `Featured resonance: ${char.name_full}. Scheduled banner authored by moderation.`,
+    JSON.stringify([char.id]),
+    durationDays,
+    now()
+  );
+  const id = Number(info.lastInsertRowid);
+  live.pushEvent('moderation', {
+    message: `Queued banner for slot ${safeSlot}: ${char.name_full} (${durationDays}d, goes live when the slot frees).`
+  });
+  return { id, slot: safeSlot, days: durationDays };
+}
+
+function cancelQueuedBanner(id) {
+  const row = db.prepare('SELECT * FROM banner_queue WHERE id = ?').get(Number(id));
+  if (!row) throw codedError('Queued banner not found.', 'NOT_FOUND');
+  db.prepare('DELETE FROM banner_queue WHERE id = ?').run(row.id);
+  live.pushEvent('moderation', { message: `Cancelled queued banner #${row.id} (slot ${row.slot}).` });
+  return { removed: row.id };
+}
+
+function promoteQueuedBannerNow(id) {
+  const row = db.prepare('SELECT * FROM banner_queue WHERE id = ?').get(Number(id));
+  if (!row) throw codedError('Queued banner not found.', 'NOT_FOUND');
+  let bannerId = null;
+  tx(() => {
+    db.prepare('UPDATE banners SET active = 0 WHERE active = 1 AND slot = ?').run(Number(row.slot) || 1);
+    bannerId = game.promoteQueuedBanner(Number(row.slot) || 1, row.id);
+  });
+  if (!bannerId) throw codedError('That queued banner could not be promoted.', 'INVALID');
+  const char = JSON.parse(row.featured_ids || '[]')[0];
+  const name = char ? game.getCharacter(char)?.name_full : null;
+  live.pushEvent('moderation', { message: `Queued banner went live in slot ${row.slot}${name ? ` (${name})` : ''}.` });
+  return { bannerId, slot: Number(row.slot) || 1 };
+}
+
+// ---------------------------------------------------------------------------
+// Watch & monitor: everything an operator wants to eyeball in one place
+// ---------------------------------------------------------------------------
+
+function getMonitorData() {
+  const stamp = now();
+  const day = 24 * 60 * 60 * 1000;
+
+  const recentPulls = db.prepare(`
+    SELECT s.id, s.source, s.cost, s.currency, s.rarity, s.featured, s.created_at,
+           u.username, u.display_name, c.name_full
+    FROM summon_log s
+    LEFT JOIN users u ON u.id = s.user_id
+    LEFT JOIN characters c ON c.id = s.character_id
+    ORDER BY s.created_at DESC LIMIT 40
+  `).all();
+
+  const transactions = db.prepare(`
+    SELECT t.id, t.currency, t.amount, t.reason, t.created_at, u.username, u.display_name
+    FROM transactions t
+    LEFT JOIN users u ON u.id = t.user_id
+    ORDER BY t.created_at DESC LIMIT 50
+  `).all();
+
+  const newAccounts = db.prepare(`
+    SELECT id, username, display_name, level, yen, ken, created_at, last_seen
+    FROM users ORDER BY created_at DESC LIMIT 20
+  `).all();
+
+  const topPlayers = db.prepare(`
+    SELECT id, username, display_name, level, yen, ken, last_seen,
+           (SELECT COUNT(*) FROM roster r WHERE r.user_id = u.id AND r.status = 'active') AS roster_count
+    FROM users u ORDER BY (u.yen + u.ken * 100000) DESC LIMIT 10
+  `).all();
+
+  const recentChat = db.prepare(`
+    SELECT m.id, m.body, m.created_at, m.is_system, m.deleted_at, u.username, u.display_name
+    FROM chat_messages m LEFT JOIN users u ON u.id = m.user_id
+    ORDER BY m.id DESC LIMIT 30
+  `).all();
+
+  const activeSessions = db.prepare(`
+    SELECT s.created_at, s.expires_at, u.username, u.display_name
+    FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.expires_at > ? ORDER BY s.created_at DESC LIMIT 25
+  `).all(stamp);
+
+  const growth = db.prepare(`
+    SELECT COUNT(*) AS total,
+           SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS last7d,
+           SUM(CASE WHEN last_seen >= ? THEN 1 ELSE 0 END) AS active24h
+    FROM users
+  `).get(stamp - 7 * day, stamp - day);
+
+  const pulls24h = db.prepare(`
+    SELECT COUNT(*) AS total,
+           SUM(CASE WHEN rarity = 'Legendary' THEN 1 ELSE 0 END) AS legendaries,
+           SUM(CASE WHEN rarity = 'Epic' THEN 1 ELSE 0 END) AS epics
+    FROM summon_log WHERE created_at >= ?
+  `).get(stamp - day);
+
+  const spend24h = db.prepare(`
+    SELECT currency, SUM(amount) AS total FROM transactions
+    WHERE created_at >= ? AND amount < 0 GROUP BY currency
+  `).all(stamp - day);
+
+  const errors = live.getLogs(80).filter((entry) => entry.level === 'error');
+
+  return {
+    serverTime: stamp,
+    recentPulls,
+    transactions,
+    newAccounts,
+    topPlayers,
+    recentChat,
+    activeSessions,
+    growth,
+    pulls24h,
+    spend24h,
+    errors,
+    online: live.getOnline()
+  };
 }
 
 function spawnAuction({ characterId, slot = 1, startingBid, hours = 24 } = {}) {
@@ -1196,6 +1376,11 @@ module.exports = {
   updateCharacter,
   deleteCharacter,
   getEconomyOverview,
+  getMonitorData,
+  listBannerQueue,
+  queueBanner,
+  cancelQueuedBanner,
+  promoteQueuedBannerNow,
   rotateBanners,
   createCustomBanner,
   spawnAuction,

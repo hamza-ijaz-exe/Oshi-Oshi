@@ -8,6 +8,7 @@ const {
 } = require('./db');
 const auth = require('./auth');
 const game = require('./game');
+const live = require('./live');
 
 const BODY_MAX = 2000;
 const PAGE_SIZE = 30;
@@ -248,6 +249,15 @@ function createMessage(user, rawBody, replyTo, meta = {}) {
     }
   }
   const row = db.prepare(`${MESSAGE_SELECT} WHERE m.id = ?`).get(Number(result.lastInsertRowid));
+  // Chat traffic belongs in the moderation feed like every other player action.
+  try {
+    live.pushEvent('chat', {
+      userId: user.id,
+      username: user.username,
+      displayName: displayName(user),
+      message: `Global Chat: ${body.slice(0, 160)}`
+    });
+  } catch (_) { /* telemetry must never break a message */ }
   return { message: shapeMessage(row, user.id), mentioned };
 }
 

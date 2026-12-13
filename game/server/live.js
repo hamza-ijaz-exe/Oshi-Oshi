@@ -83,6 +83,15 @@ function recordPresence(req, user, actionLabel = null) {
   presence.set(user.id, info);
   if (!prev || stamp - prev.lastSeen > ONLINE_TTL) {
     broadcast('presence', getOnline());
+    // Feed entry too, so the console shows arrivals without any extra polling.
+    pushEvent('presence', {
+      userId: user.id,
+      username: user.username,
+      displayName: info.displayName,
+      platform,
+      ip,
+      message: `${info.displayName} came online (${platform})`
+    });
   }
 }
 
@@ -105,6 +114,42 @@ function getOnline() {
   }
   list.sort((a, b) => b.lastSeen - a.lastSeen);
   return list;
+}
+
+// Players only leave the map when they stop pinging. Without this sweep the
+// console's online panel never shrank unless somebody else connected.
+let presenceWatch = null;
+let lastOnlineCount = -1;
+
+function startPresenceWatch() {
+  if (presenceWatch) return;
+  presenceWatch = setInterval(() => {
+    const cutoff = Date.now() - ONLINE_TTL;
+    for (const [id, item] of presence) {
+      if (item.lastSeen >= cutoff) continue;
+      presence.delete(id);
+      pushEvent('presence', {
+        userId: item.userId,
+        username: item.username,
+        displayName: item.displayName,
+        platform: item.platform,
+        message: `${item.displayName} went offline`
+      });
+    }
+    const online = getOnline();
+    if (online.length !== lastOnlineCount) {
+      lastOnlineCount = online.length;
+      broadcast('presence', online);
+    }
+  }, 5000);
+  presenceWatch.unref?.();
+}
+
+function stopPresenceWatch() {
+  if (!presenceWatch) return;
+  clearInterval(presenceWatch);
+  presenceWatch = null;
+  lastOnlineCount = -1;
 }
 
 function getEvents(limit = 150) {
@@ -178,6 +223,8 @@ module.exports = {
   pushLog,
   recordPresence,
   dropPresence,
+  startPresenceWatch,
+  stopPresenceWatch,
   getOnline,
   getEvents,
   getLogs,

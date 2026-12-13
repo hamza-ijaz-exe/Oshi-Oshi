@@ -106,7 +106,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v83';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v84';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -187,6 +187,13 @@ router.post('/auth/login', route((req, res) => {
   ensureDaily(user.id);
   db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(now(), user.id);
   const session = auth.createSession(user.id);
+  live.pushEvent('login', {
+    userId: user.id,
+    username: user.username,
+    displayName: user.display_name || user.username,
+    ip,
+    message: `Signed in as @${user.username}`
+  });
   res.json({ token: session.token, expiresAt: session.expiresAt, user: auth.publicUser(user) });
 }));
 
@@ -357,6 +364,7 @@ router.delete('/moderation/chat/:id', (req, res) => {
 router.get('/moderation/media', (req, res) => {
   res.json(moderation.listMedia({
     q: req.query.q, type: req.query.type, source: req.query.source,
+    recent: req.query.recent === '1',
     page: req.query.page, limit: req.query.limit
   }));
 });
@@ -405,12 +413,31 @@ router.post('/moderation/import', route(async (req, res) => {
 // --- economy, banners, auctions, market, lobbies ---
 router.get('/moderation/economy', (req, res) => res.json(moderation.getEconomyOverview()));
 
+router.get('/moderation/monitor', (req, res) => res.json(moderation.getMonitorData()));
+
+router.get('/moderation/banners/queue', (req, res) => {
+  res.json({ queue: moderation.listBannerQueue() });
+});
+
+router.post('/moderation/banners/queue', route((req, res) => {
+  res.status(201).json(moderation.queueBanner(req.body || {}));
+}));
+
+router.delete('/moderation/banners/queue/:id', route((req, res) => {
+  res.json(moderation.cancelQueuedBanner(Number(req.params.id)));
+}));
+
+router.post('/moderation/banners/queue/:id/promote', route((req, res) => {
+  res.json(moderation.promoteQueuedBannerNow(Number(req.params.id)));
+}));
+
 router.post('/moderation/banners/rotate', route((req, res) => {
   res.json({ banners: moderation.rotateBanners() });
 }));
 
 router.post('/moderation/banners', route((req, res) => {
-  res.json({ bannerId: moderation.createCustomBanner(req.body || {}) });
+  const result = moderation.createCustomBanner(req.body || {});
+  res.json({ bannerId: result.id, slot: result.slot });
 }));
 
 router.post('/moderation/auctions', route((req, res) => {
@@ -469,6 +496,15 @@ router.use(auth.requireAuth);
 
 router.post('/auth/logout', (req, res) => {
   auth.deleteSession(req.authToken);
+  const leaving = currentUser(req);
+  if (leaving) {
+    live.pushEvent('login', {
+      userId: leaving.id,
+      username: leaving.username,
+      displayName: leaving.display_name || leaving.username,
+      message: `@${leaving.username} signed out`
+    });
+  }
   res.json({ ok: true });
 });
 

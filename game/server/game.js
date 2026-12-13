@@ -116,8 +116,8 @@ const TIERS = [
 ];
 
 const BANNER_COST = {
-  ken: { single: 1, ten: 10 },
-  yen: { single: 100000, ten: 1000000 }
+  // Both summon banners charge Ken. Yen was retired from banners entirely.
+  ken: { single: 1, ten: 10 }
 };
 
 const BANNER_PITY = {
@@ -591,17 +591,18 @@ function getBanners(userId) {
       .filter(Boolean)
       .map(characterPublic);
     const pity = db.prepare('SELECT * FROM banner_pity WHERE user_id = ? AND banner_id = ?').get(userId, row.id);
-    const kind = row.kind === 'ken' ? 'ken' : 'yen';
+    const kind = row.kind === 'ken' ? 'ken' : 'ken';
     return {
       id: row.id,
       kind,
+      slot: Number(row.slot) || 1,
       title: row.title,
       subtitle: row.subtitle || '',
       description: row.description || '',
       featured,
       startsAt: row.starts_at,
       endsAt: row.ends_at,
-      cost: BANNER_COST[kind],
+      cost: BANNER_COST[kind] || BANNER_COST.ken,
       pity: {
         pulls: pity?.pulls || 0,
         legendaryPity: pity?.legendary_pity || 0,
@@ -856,32 +857,70 @@ function exchangeTarget(userId, input) {
   return preview;
 }
 
-function createBanner(kind) {
+const BANNER_SLOTS = [1, 2];
+
+function createBanner(kind = 'ken', slot = 1) {
   ensurePools();
   const legendaryPool = pools.Legendary || [];
   if (!legendaryPool.length) return null;
   const featured = shuffle(legendaryPool).slice(0, 1);
   if (!featured.length) return null;
   const names = featured.map((id) => getCharacter(id)?.name_full).filter(Boolean);
-  const title = kind === 'yen' ? `Aether Summon // ${names[0] || 'Standard'}` : `Radiant Summon // ${names[0] || 'Standard'}`;
-  const subtitle = kind === 'yen' ? 'YEN-SUMMON FEATURED PROTOCOL' : 'KEN-SUMMON FEATURED PROTOCOL';
+  // Two Ken banners, told apart by slot: Radiant (1) and Aether (2).
+  const base = Number(slot) === 2 ? 'Aether Summon' : 'Radiant Summon';
+  const title = `${base} // ${names[0] || 'Standard'}`;
+  const subtitle = 'KEN-SUMMON FEATURED PROTOCOL';
   const description = `Featured resonance: ${names.join(' / ')}. No legendary before soft pity: the pull that fills ${BANNER_PITY.softLimit} rolls 50/50 for the featured versus a random Epic. Lose it and hard pity charges for another ${BANNER_PITY.hardLimit} pulls to a guaranteed featured. Both counters reset the moment the featured lands. Banner rotates every two weeks.`;
   const stamp = now();
   const info = db.prepare(`
-    INSERT INTO banners (kind, title, subtitle, description, featured_ids, starts_at, ends_at, active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-  `).run(kind, title, subtitle, description, JSON.stringify(featured), stamp, stamp + 14 * 24 * 60 * 60 * 1000);
+    INSERT INTO banners (kind, title, subtitle, description, featured_ids, starts_at, ends_at, active, slot)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+  `).run('ken', title, subtitle, description, JSON.stringify(featured), stamp, stamp + 14 * 24 * 60 * 60 * 1000, Number(slot) || 1);
+  return Number(info.lastInsertRowid);
+}
+
+// Pop a scheduled banner for a slot into the live table. Pass queueId to
+// promote a specific entry ("go live now"); otherwise the oldest one wins.
+function promoteQueuedBanner(slot, queueId = null) {
+  const queued = queueId
+    ? db.prepare('SELECT * FROM banner_queue WHERE id = ?').get(Number(queueId))
+    : db.prepare('SELECT * FROM banner_queue WHERE slot = ? ORDER BY id ASC LIMIT 1').get(Number(slot));
+  if (!queued) return null;
+  const names = JSON.parse(queued.featured_ids || '[]')
+    .map((id) => getCharacter(id))
+    .filter(Boolean)
+    .map((char) => char.name_full);
+  const stamp = now();
+  const days = Math.max(1, Math.min(90, Number(queued.days) || 14));
+  const title = String(queued.title || '').trim()
+    || `${Number(slot) === 2 ? 'Aether' : 'Radiant'} Summon // ${names[0] || 'Featured'}`;
+  const info = db.prepare(`
+    INSERT INTO banners (kind, title, subtitle, description, featured_ids, starts_at, ends_at, active, slot)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+  `).run(
+    'ken',
+    title,
+    String(queued.subtitle || '').trim() || 'KEN-SUMMON FEATURED PROTOCOL',
+    String(queued.description || '').trim() || `Featured resonance: ${names.join(' / ')}.`,
+    queued.featured_ids || '[]',
+    stamp,
+    stamp + days * 24 * 60 * 60 * 1000,
+    Number(slot) || 1
+  );
+  db.prepare('DELETE FROM banner_queue WHERE id = ?').run(queued.id);
   return Number(info.lastInsertRowid);
 }
 
 function ensureBanners() {
   db.prepare('UPDATE banners SET active = 0 WHERE active = 1 AND ends_at <= ?').run(now());
-  for (const kind of ['ken', 'yen']) {
-    const active = db.prepare('SELECT id FROM banners WHERE active = 1 AND kind = ? AND ends_at > ? ORDER BY id DESC LIMIT 1').get(kind, now());
-    if (!active) {
-      const id = createBanner(kind);
-      if (id) events.emit('change', { type: 'banner', id });
-    }
+  for (const slot of BANNER_SLOTS) {
+    const active = db.prepare(
+      'SELECT id FROM banners WHERE active = 1 AND slot = ? AND ends_at > ? ORDER BY id DESC LIMIT 1'
+    ).get(slot, now());
+    if (active) continue;
+    // Slot freed up: promote a queued banner if one is waiting, else roll a new one.
+    const id = promoteQueuedBanner(slot) || createBanner('ken', slot);
+    if (id) events.emit('change', { type: 'banner', id, slot });
   }
 }
 
@@ -1516,6 +1555,7 @@ module.exports = {
   RARITY,
   TIERS,
   BANNER_COST,
+  BANNER_SLOTS,
   BANNER_PITY,
   refreshPools,
   ensurePools,
@@ -1568,6 +1608,7 @@ module.exports = {
   sellValue,
   ensureBanners,
   createBanner,
+  promoteQueuedBanner,
   ensureAuctions,
   retireLegacyRaffles,
   settleExpiredAuctions,

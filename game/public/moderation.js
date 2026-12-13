@@ -15,9 +15,10 @@ const state = {
   announcements: { list: [], kinds: [], totalPlayers: 0 },
   annEdit: null,
   chat: { list: [], busy: false },
-  catalog: { tab: 'media', q: '', type: 'ALL', source: 'ALL', rarity: '', page: 1, pages: 1, total: 0, items: [] },
+  catalog: { tab: 'media', q: '', type: 'ALL', source: 'ALL', rarity: '', page: 1, pages: 1, total: 0, items: [], recent: false },
   banners: null,
   economy: null,
+  monitor: null,
   db: null,
   settings: null,
   logs: { logs: [], events: [] },
@@ -33,6 +34,7 @@ const SECTIONS = {
   catalog: ['ARCHIVE DATABASE', 'Anime & Manga DB'],
   banners: ['SUMMON PROTOCOL', 'Banners & Pity'],
   economy: ['MARKET & MATCHES', 'Economy & Matches'],
+  monitor: ['EYES ON SERVER', 'Watch & Monitor'],
   database: ['PERSISTENCE LAYER', 'Database'],
   server: ['HOST CONFIGURATION', 'Server Controls'],
   logs: ['DIAGNOSTICS', 'Logs']
@@ -285,7 +287,9 @@ async function loadSection(section) {
     else if (section === 'announcements') await loadAnnouncements();
     else if (section === 'chat') await loadChat();
     else if (section === 'catalog') await loadCatalog();
-    else if (section === 'banners' || section === 'economy') await loadEconomy();
+    else if (section === 'banners') await loadBanners();
+    else if (section === 'economy') await loadEconomy();
+    else if (section === 'monitor') await loadMonitor();
     else if (section === 'database') await loadDb();
     else if (section === 'server') await loadSettings();
     else if (section === 'logs') await loadLogs();
@@ -308,27 +312,27 @@ function startStream() {
         state.liveOnline = data.online || [];
         state.liveEvents = data.events || [];
         state.liveLogs = data.logs || [];
-        if (state.section === 'overview') renderOverviewLive();
+        if (state.section === 'overview') renderOverviewLive(); else if (state.section === 'monitor') renderMonitorLive();
       } catch (_) {}
     });
     es.addEventListener('event', (event) => {
       try {
         const entry = JSON.parse(event.data);
         state.liveEvents = [entry, ...(state.liveEvents || [])].slice(0, 150);
-        if (state.section === 'overview') renderOverviewLive();
+        if (state.section === 'overview') renderOverviewLive(); else if (state.section === 'monitor') renderMonitorLive();
       } catch (_) {}
     });
     es.addEventListener('presence', (event) => {
       try {
         state.liveOnline = JSON.parse(event.data) || [];
-        if (state.section === 'overview') renderOverviewLive();
+        if (state.section === 'overview') renderOverviewLive(); else if (state.section === 'monitor') renderMonitorLive();
         paintOnlineChip();
       } catch (_) {}
     });
     es.addEventListener('log', (event) => {
       try {
         state.liveLogs = [JSON.parse(event.data), ...(state.liveLogs || [])].slice(0, 100);
-        if (state.section === 'overview') renderOverviewLive();
+        if (state.section === 'overview') renderOverviewLive(); else if (state.section === 'monitor') renderMonitorLive();
       } catch (_) {}
     });
     es.onerror = () => setLive(false);
@@ -452,7 +456,10 @@ function eventRow(entry) {
   const kind = String(entry.kind || 'system');
   const glyph = {
     summon: 'S', moderation: 'M', announcement: 'A', transfer: '$', gift: '+',
-    error: '!', account: 'U', login: 'U', market: 'M', auction: 'B', import: 'I'
+    error: '!', account: 'U', login: 'L', market: '$', auction: 'B', import: 'I',
+    presence: 'O', chat: '#', notification: 'N', quest: 'Q', daily: 'D',
+    weekly: 'W', exchange: 'X', runaway: '!', care: '+', level: '^',
+    gamble: '%', guess: '?', trivia: '?', reflex: '!', idle: 'T', chest: '*'
   }[kind] || '•';
   const who = entry.displayName || entry.username;
   return `
@@ -825,7 +832,7 @@ function renderChat() {
 async function loadCatalog() {
   const c = state.catalog;
   if (c.tab === 'media') {
-    const data = await api(`/moderation/media?q=${encodeURIComponent(c.q)}&type=${c.type}&source=${c.source}&page=${c.page}&limit=30`);
+    const data = await api(`/moderation/media?q=${encodeURIComponent(c.q)}&type=${c.type}&source=${c.source}&recent=${c.recent ? 1 : 0}&page=${c.page}&limit=30`);
     state.catalog.items = data.items || [];
     state.catalog.pages = data.pages || 1;
     state.catalog.total = data.total || 0;
@@ -845,11 +852,12 @@ function renderCatalog() {
     <div class="tabs">
       <button class="tab ${isMedia ? 'active' : ''}" data-cat-tab="media">ANIME & MANGA</button>
       <button class="tab ${!isMedia ? 'active' : ''}" data-cat-tab="characters">CHARACTERS</button>
+      ${isMedia ? `<button class="tab ${c.recent ? 'active' : ''}" data-cat-recent="1" title="Only titles added in the last 30 days, newest first">RECENTLY ADDED</button>` : ''}
       <button class="tab" data-act="rebuild-index">REBUILD SEARCH INDEX</button>
       <button class="tab" data-act="import-media">IMPORT FROM ANILIST</button>
     </div>
     <div class="panel">
-      <div class="panel-head"><h3>${isMedia ? 'Media catalogue' : 'Character catalogue'}</h3><span class="chip">${num(c.total)} TOTAL</span></div>
+      <div class="panel-head"><h3>${isMedia ? (c.recent ? 'Recently added titles' : 'Media catalogue') : 'Character catalogue'}</h3><span class="chip ${c.recent ? 'green' : ''}">${num(c.total)} ${c.recent ? 'ADDED 30D' : 'TOTAL'}</span></div>
       <div class="panel-body">
         <div class="toolbar">
           <input class="input grow" id="cat-search" placeholder="${isMedia ? 'Search title or AniList media id…' : 'Search character name or id…'}" value="${esc(c.q)}">
@@ -872,7 +880,7 @@ function renderCatalog() {
       </div>
       <div class="table-wrap"><table class="mod-table">
         <thead>${isMedia
-          ? '<tr><th>Title</th><th>Type</th><th>Format</th><th class="num">Year</th><th class="num">Chars</th><th>Source</th><th></th></tr>'
+          ? '<tr><th>Title</th><th>Type</th><th>Format</th><th class="num">Year</th><th class="num">Chars</th><th>Source</th><th>Added</th><th></th></tr>'
           : '<tr><th>Character</th><th>Rarity</th><th>Source title</th><th class="num">Owned</th><th class="num">Favs</th><th></th></tr>'}</thead>
         <tbody>
           ${c.items.length ? (isMedia ? c.items.map((m) => `
@@ -883,6 +891,7 @@ function renderCatalog() {
               <td class="num">${m.seasonYear || '—'}</td>
               <td class="num">${num(m.charCount || 0)}</td>
               <td><span class="chip ${m.source === 'anilist' ? 'cyan' : ''}">${esc(String(m.source || 'dataset').toUpperCase())}</span></td>
+              <td class="cell-sub">${m.importedAt ? timeAgo(m.importedAt) : '?'}</td>
               <td><button class="btn btn-danger btn-xs" data-media-del="${m.id}">REMOVE</button></td>
             </tr>`).join('') : c.items.map((ch) => `
             <tr>
@@ -896,7 +905,7 @@ function renderCatalog() {
                 <button class="btn btn-danger btn-xs" data-char-del="${ch.id}">DELETE</button>
               </div></td>
             </tr>`).join(''))
-          : `<tr><td colspan="7"><div class="empty">Nothing matches that filter.</div></td></tr>`}
+          : `<tr><td colspan="${isMedia ? 8 : 6}"><div class="empty">Nothing matches that filter.</div></td></tr>`}
         </tbody>
       </table></div>
       <div class="pager">
@@ -909,7 +918,146 @@ function renderCatalog() {
     </div>`;
 }
 
-// ===== economy / banners =====
+// ===== character picker (type a name, pick from live results) =====
+function characterPickerHtml(id) {
+  return `
+    <label class="field"><span>FEATURED CHARACTER — TYPE TO SEARCH</span>
+      <input class="input" id="${id}" autocomplete="off" placeholder="e.g. Frieren, Gojo, Lelouch…">
+      <input type="hidden" name="characterId" id="${id}-id" value="">
+      <div class="char-pick-list" id="${id}-list"></div>
+    </label>`;
+}
+
+function wireCharacterPicker(id) {
+  const input = $(`#${id}`);
+  const list = $(`#${id}-list`);
+  const hidden = $(`#${id}-id`);
+  if (!input || !list) return;
+  const search = debounce(async () => {
+    const q = input.value.trim();
+    if (q.length < 1) { list.innerHTML = ''; return; }
+    try {
+      const data = await api(`/moderation/characters?q=${encodeURIComponent(q)}&limit=8`);
+      const items = data.items || [];
+      list.innerHTML = items.length ? items.map((ch) => `
+        <button type="button" class="char-pick-item" data-pick-id="${ch.id}" data-pick-input="${id}" data-pick-name="${esc(ch.name)}">
+          <span class="tag ${esc(ch.rarity)}">${esc(ch.rarity)}</span>
+          <strong>${esc(ch.name)}</strong>
+          <span class="cell-sub">${esc(ch.animeTitle || '')}</span>
+        </button>`).join('')
+        : '<div class="char-pick-empty">No character matches that name.</div>';
+    } catch (error) {
+      list.innerHTML = `<div class="char-pick-empty">${esc(error.message)}</div>`;
+    }
+  }, 250);
+  input.addEventListener('input', () => {
+    if (hidden) hidden.value = '';
+    search();
+  });
+}
+
+// ===== banners & pity =====
+async function loadBanners() {
+  const data = await api('/moderation/economy');
+  state.economy = data;
+  renderBanners();
+}
+
+function renderBanners() {
+  const e = state.economy;
+  if (!e) return;
+  const cost = e.cost || { single: 1, ten: 10 };
+  const live = (e.banners || []).filter((b) => b.active);
+  const history = (e.banners || []).filter((b) => !b.active).slice(0, 10);
+  const queue = e.queue || [];
+  const pity = e.pity || [];
+
+  $('#mod-main').innerHTML = `
+    <div class="row">
+      <button class="btn btn-ghost btn-sm" data-act="rotate-banners">ROTATE BOTH SLOTS NOW</button>
+      <button class="btn btn-primary btn-sm" data-act="new-banner">CREATE CUSTOM BANNER</button>
+      <button class="btn btn-gold btn-sm" data-act="queue-banner">QUEUE BANNER</button>
+      <span class="chip gold">BOTH SLOTS CHARGE ${cost.single} / ${cost.ten} KEN</span>
+    </div>
+
+    <div class="grid grid-2">
+      ${live.length ? live.map((b) => `
+        <div class="panel">
+          <div class="panel-head">
+            <h3>Slot ${num(b.slot || 1)} · ${esc(b.title)}</h3>
+            <span class="chip green">ACTIVE</span>
+          </div>
+          <div class="panel-body stack">
+            <div class="row">
+              <span class="chip gold">KEN ${cost.single} / ${cost.ten}</span>
+              <span class="chip cyan">ENDS ${new Date(b.ends_at).toLocaleDateString()}</span>
+              <span class="cell-sub">${new Date(b.ends_at).toLocaleTimeString()}</span>
+            </div>
+            <div class="cell-sub">${esc(b.subtitle || '')}</div>
+            <div class="mini-list">
+              ${(b.featured || []).map((f) => `<div class="mini-row"><span class="tag ${esc(f.rarity)}">${esc(f.rarity)}</span><strong>${esc(f.name)}</strong><span>${esc(f.animeTitle || '')}</span></div>`).join('') || '<div class="cell-sub">No featured character.</div>'}
+            </div>
+          </div>
+        </div>`).join('') : '<div class="empty">No live banner — the scheduler will roll one on the next tick.</div>'}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>Queue — goes live when a slot frees up</h3><span class="chip ${queue.length ? 'gold' : ''}">${queue.length} WAITING</span></div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Slot</th><th>Title</th><th>Featured</th><th class="num">Days</th><th>Queued</th><th></th></tr></thead>
+        <tbody>
+          ${queue.length ? queue.map((q) => `
+            <tr>
+              <td><span class="chip">${num(q.slot)}</span></td>
+              <td><strong>${esc(q.title || 'Untitled')}</strong></td>
+              <td>${(q.featured || []).map((f) => esc(f.name)).join(', ') || '?'}</td>
+              <td class="num">${num(q.days)}</td>
+              <td class="cell-sub">${timeAgo(q.created_at)}</td>
+              <td><div class="row" style="gap:5px;justify-content:flex-end">
+                <button class="btn btn-primary btn-xs" data-queue-live="${q.id}">GO LIVE NOW</button>
+                <button class="btn btn-danger btn-xs" data-queue-del="${q.id}">CANCEL</button>
+              </div></td>
+            </tr>`).join('') : '<tr><td colspan="6"><div class="empty">Nothing queued. Queueing a banner makes it take over automatically when the current one ends.</div></td></tr>'}
+        </tbody>
+      </table></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>Pity progress — live banners</h3><span class="chip cyan">${pity.length} TRACKED</span></div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Player</th><th>Banner</th><th class="num">Pulls</th><th class="num">Soft</th><th class="num">Hard</th><th>Guarantee</th></tr></thead>
+        <tbody>
+          ${pity.length ? pity.map((p) => `
+            <tr>
+              <td><strong>${esc(p.display_name || p.username)}</strong><div class="cell-sub">@${esc(p.username)}</div></td>
+              <td class="cell-sub">${esc(p.title || 'Banner #' + p.banner_id)}</td>
+              <td class="num">${num(p.pulls)}</td>
+              <td class="num">${num(p.legendary_pity)} / 90</td>
+              <td class="num">${num(p.hard_pity)} / 90</td>
+              <td>${p.guaranteed_featured ? '<span class="chip gold">ARMED</span>' : '<span class="chip">-</span>'}</td>
+            </tr>`).join('') : '<tr><td colspan="6"><div class="empty">Nobody has pulled on the live banners yet.</div></td></tr>'}
+        </tbody>
+      </table></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>Retired banners</h3><span class="chip">${history.length}</span></div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Slot</th><th>Title</th><th>Featured</th><th>Ended</th></tr></thead>
+        <tbody>
+          ${history.length ? history.map((b) => `
+            <tr>
+              <td><span class="chip">${num(b.slot || 1)}</span></td>
+              <td><strong>${esc(b.title)}</strong></td>
+              <td class="cell-sub">${(b.featured || []).map((f) => esc(f.name)).join(', ') || '?'}</td>
+              <td class="cell-sub">${new Date(b.ends_at).toLocaleString()}</td>
+            </tr>`).join('') : '<tr><td colspan="4"><div class="empty">No retired banners yet.</div></td></tr>'}
+        </tbody>
+      </table></div>
+    </div>`;
+}
+
+// ===== economy & matches =====
 async function loadEconomy() {
   const data = await api('/moderation/economy');
   state.economy = data;
@@ -919,41 +1067,31 @@ async function loadEconomy() {
 function renderEconomy() {
   const e = state.economy;
   if (!e) return;
+  const auctions = e.auctions || [];
+  const listings = e.listings || [];
+  const lobbies = e.lobbies || [];
+  const pulls = e.recentPulls || [];
+  const tx = e.transactions || [];
+
   $('#mod-main').innerHTML = `
-    <div class="row">
-      <button class="btn btn-ghost btn-sm" data-act="rotate-banners">ROTATE BANNERS NOW</button>
-      <button class="btn btn-primary btn-sm" data-act="new-banner">CREATE CUSTOM BANNER</button>
-      <button class="btn btn-gold btn-sm" data-act="new-auction">SPAWN AUCTION</button>
+    <div class="grid grid-4">
+      <div class="metric is-warn"><div class="metric-label"><span>Auctions live</span><span>HOUSE</span></div><div class="metric-value">${num(auctions.filter((a) => a.status === 'active').length)}</div><div class="metric-sub">${num(auctions.length)} TOTAL RECORDS</div></div>
+      <div class="metric is-hot"><div class="metric-label"><span>Market listings</span><span>OPEN</span></div><div class="metric-value">${num(listings.filter((l) => l.status === 'open').length)}</div><div class="metric-sub">${num(listings.length)} TOTAL RECORDS</div></div>
+      <div class="metric is-good"><div class="metric-label"><span>Guess lobbies</span><span>LIVE</span></div><div class="metric-value">${num(lobbies.length)}</div><div class="metric-sub">OPEN ROOMS</div></div>
+      <div class="metric"><div class="metric-label"><span>Logged pulls</span><span>FEED</span></div><div class="metric-value">${num(pulls.length)}</div><div class="metric-sub">MOST RECENT BATCH</div></div>
     </div>
 
     <div class="panel">
-      <div class="panel-head"><h3>Summon banners</h3><span class="chip cyan">${e.banners.length} RECORDS</span></div>
-      <div class="table-wrap"><table class="mod-table">
-        <thead><tr><th>Banner</th><th>Kind</th><th>Status</th><th class="num">Featured</th><th>Ends</th></tr></thead>
-        <tbody>
-          ${e.banners.length ? e.banners.map((b) => `
-            <tr>
-              <td><strong>${esc(b.title)}</strong><div class="cell-sub">${esc(b.subtitle || '')}</div></td>
-              <td><span class="chip ${b.kind === 'ken' ? 'gold' : 'cyan'}">${esc(String(b.kind).toUpperCase())}</span></td>
-              <td>${b.active && new Date(b.ends_at) > new Date() ? '<span class="chip green">ACTIVE</span>' : '<span class="chip">INACTIVE</span>'}</td>
-              <td class="num">${(b.featured || []).map((f) => esc(f.name)).join(', ') || '—'}</td>
-              <td class="cell-sub">${new Date(b.ends_at).toLocaleDateString()}</td>
-            </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No banners.</div></td></tr>'}
-        </tbody>
-      </table></div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head"><h3>Auctions</h3><span class="chip gold">${e.auctions.length}</span></div>
+      <div class="panel-head"><h3>Auctions</h3><span class="chip gold">${auctions.length}</span></div>
       <div class="table-wrap"><table class="mod-table">
         <thead><tr><th>Character</th><th>Slot</th><th class="num">Current bid</th><th>Bidder</th><th>Status</th><th>Ends</th><th></th></tr></thead>
         <tbody>
-          ${e.auctions.length ? e.auctions.map((a) => `
+          ${auctions.length ? auctions.map((a) => `
             <tr>
-              <td><strong>${esc(a.name_full || `#${a.character_id}`)}</strong></td>
-              <td class="cell-sub">${a.slot || '—'}</td>
+              <td><strong>${esc(a.name_full || 'Character #' + a.character_id)}</strong></td>
+              <td class="cell-sub">${a.slot || '?'}</td>
               <td class="num">${currency(a.current_bid)}</td>
-              <td class="cell-sub">${esc(a.bidder_username || '—')}</td>
+              <td class="cell-sub">${esc(a.bidder_username || '?')}</td>
               <td>${a.status === 'active' ? '<span class="chip green">ACTIVE</span>' : `<span class="chip">${esc(a.status)}</span>`}</td>
               <td class="cell-sub">${new Date(a.ends_at).toLocaleString()}</td>
               <td><div class="row" style="gap:5px;justify-content:flex-end">
@@ -967,24 +1105,24 @@ function renderEconomy() {
 
     <div class="grid grid-2">
       <div class="panel">
-        <div class="panel-head"><h3>Market listings</h3><span class="chip">${e.listings.length}</span></div>
+        <div class="panel-head"><h3>Market listings</h3><span class="chip">${listings.length}</span></div>
         <div class="table-wrap"><table class="mod-table">
           <thead><tr><th>Character</th><th>Seller</th><th class="num">Ask</th><th></th></tr></thead>
           <tbody>
-            ${e.listings.length ? e.listings.map((l) => `
-              <tr><td><strong>${esc(l.name_full || `#${l.character_id}`)}</strong></td>
-              <td class="cell-sub">${esc(l.seller_username || '—')}</td>
+            ${listings.length ? listings.map((l) => `
+              <tr><td><strong>${esc(l.name_full || 'Character #' + l.character_id)}</strong></td>
+              <td class="cell-sub">${esc(l.seller_username || '?')}</td>
               <td class="num">${l.currency === 'ken' ? currency(l.ask, 'ken') : currency(l.ask)}</td>
               <td><button class="btn btn-danger btn-xs" data-listing-cancel="${l.id}" style="float:right">CANCEL</button></td></tr>`).join('') : '<tr><td colspan="4"><div class="empty">No listings.</div></td></tr>'}
           </tbody>
         </table></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><h3>Guess lobbies</h3><span class="chip">${e.lobbies.length}</span></div>
+        <div class="panel-head"><h3>Guess lobbies</h3><span class="chip">${lobbies.length}</span></div>
         <div class="table-wrap"><table class="mod-table">
           <thead><tr><th>Code</th><th>Mode</th><th class="num">Players</th><th class="num">Pot</th><th>Status</th><th></th></tr></thead>
           <tbody>
-            ${e.lobbies.length ? e.lobbies.map((l) => `
+            ${lobbies.length ? lobbies.map((l) => `
               <tr><td class="mono">${esc(l.code)}</td><td class="cell-sub">${esc(l.mode || '')}</td>
               <td class="num">${num(l.player_count || l.players || 0)}</td><td class="num">${currency(l.pot || 0)}</td>
               <td><span class="chip ${l.status === 'active' ? 'cyan' : ''}">${esc(l.status)}</span></td>
@@ -992,7 +1130,169 @@ function renderEconomy() {
           </tbody>
         </table></div>
       </div>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Recent pulls</h3><span class="chip cyan">${pulls.length}</span></div>
+        <div class="table-wrap"><table class="mod-table">
+          <thead><tr><th>Player</th><th>Character</th><th>Rarity</th><th class="num">Cost</th><th>When</th></tr></thead>
+          <tbody>
+            ${pulls.length ? pulls.slice(0, 20).map((s) => `
+              <tr>
+                <td><strong>${esc(s.display_name || s.username || '?')}</strong></td>
+                <td class="cell-sub">${esc(s.name_full || 'Character #' + s.character_id)}</td>
+                <td><span class="tag ${esc(s.rarity || 'Common')}">${esc(s.rarity || 'Common')}</span>${s.featured ? ' <span class="chip gold">FEATURED</span>' : ''}</td>
+                <td class="num">${num(s.cost)} ${esc(String(s.currency || '').toUpperCase())}</td>
+                <td class="cell-sub">${timeAgo(s.created_at)}</td>
+              </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No pulls logged.</div></td></tr>'}
+          </tbody>
+        </table></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Transaction ledger</h3><span class="chip">${tx.length}</span></div>
+        <div class="table-wrap"><table class="mod-table">
+          <thead><tr><th>Player</th><th>Currency</th><th class="num">Amount</th><th>Reason</th><th>When</th></tr></thead>
+          <tbody>
+            ${tx.length ? tx.slice(0, 20).map((t) => `
+              <tr>
+                <td><strong>${esc(t.display_name || t.username || '?')}</strong></td>
+                <td class="cell-sub">${esc(String(t.currency || '').toUpperCase())}</td>
+                <td class="num" style="color:${Number(t.amount) >= 0 ? 'var(--green, #4ade80)' : 'var(--red, #f87171)'}">${Number(t.amount) >= 0 ? '+' : ''}${num(t.amount)}</td>
+                <td class="cell-sub">${esc(t.reason || '')}</td>
+                <td class="cell-sub">${timeAgo(t.created_at)}</td>
+              </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No transactions.</div></td></tr>'}
+          </tbody>
+        </table></div>
+      </div>
     </div>`;
+}
+
+// ===== watch & monitor =====
+async function loadMonitor() {
+  const data = await api('/moderation/monitor');
+  state.monitor = data;
+  renderMonitor();
+}
+
+function renderMonitor() {
+  const m = state.monitor;
+  if (!m) return;
+  const growth = m.growth || {};
+  const pulls = m.pulls24h || {};
+  const spend = {};
+  (m.spend24h || []).forEach((row) => { spend[row.currency] = Number(row.total) || 0; });
+  const sessions = m.activeSessions || [];
+  const errors = m.errors || [];
+
+  $('#mod-main').innerHTML = `
+    <div class="grid grid-4">
+      <div class="metric is-good"><div class="metric-label"><span>Accounts</span><span>TOTAL</span></div><div class="metric-value">${num(growth.total)}</div><div class="metric-sub">${num(growth.last7d)} NEW LAST 7D</div></div>
+      <div class="metric is-hot"><div class="metric-label"><span>Active 24h</span><span>DAU</span></div><div class="metric-value">${num(growth.active24h)}</div><div class="metric-sub">${num(m.online.length)} ONLINE NOW</div></div>
+      <div class="metric is-warn"><div class="metric-label"><span>Pulls 24h</span><span>GACHA</span></div><div class="metric-value">${num(pulls.total)}</div><div class="metric-sub">${num(pulls.legendaries)} LEG · ${num(pulls.epics)} EPIC</div></div>
+      <div class="metric"><div class="metric-label"><span>Spent 24h</span><span>OUTFLOW</span></div><div class="metric-value">${num(spend.yen || 0)}<small> Y</small></div><div class="metric-sub">${num(spend.ken || 0)} KEN</div></div>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Top players by net worth</h3><span class="chip gold">RICH LIST</span></div>
+        <div class="table-wrap"><table class="mod-table">
+          <thead><tr><th>#</th><th>Player</th><th class="num">Level</th><th class="num">Roster</th><th class="num">Yen</th><th class="num">Ken</th></tr></thead>
+          <tbody>
+            ${(m.topPlayers || []).length ? m.topPlayers.map((p, index) => `
+              <tr>
+                <td class="cell-sub">${index + 1}</td>
+                <td><div class="cell-main"><span class="dot ${Date.now() - (p.last_seen || 0) < 120000 ? 'on' : ''}"></span><div><strong>${esc(p.display_name)}</strong><div class="cell-sub">@${esc(p.username)}</div></div></div></td>
+                <td class="num">${num(p.level)}</td>
+                <td class="num">${num(p.roster_count)}</td>
+                <td class="num">${num(p.yen)}</td>
+                <td class="num">${num(p.ken)}</td>
+              </tr>`).join('') : '<tr><td colspan="6"><div class="empty">No players yet.</div></td></tr>'}
+          </tbody>
+        </table></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>New accounts</h3><span class="chip green">SIGN-UPS</span></div>
+        <div class="table-wrap"><table class="mod-table">
+          <thead><tr><th>Player</th><th class="num">Level</th><th>Joined</th><th>Last seen</th></tr></thead>
+          <tbody>
+            ${(m.newAccounts || []).length ? m.newAccounts.slice(0, 12).map((u) => `
+              <tr>
+                <td><div class="cell-main"><span class="dot ${Date.now() - (u.last_seen || 0) < 120000 ? 'on' : ''}"></span><div><strong>${esc(u.display_name)}</strong><div class="cell-sub">@${esc(u.username)}</div></div></div></td>
+                <td class="num">${num(u.level)}</td>
+                <td class="cell-sub">${timeAgo(u.created_at)}</td>
+                <td class="cell-sub">${timeAgo(u.last_seen)}</td>
+              </tr>`).join('') : '<tr><td colspan="4"><div class="empty">No accounts.</div></td></tr>'}
+          </tbody>
+        </table></div>
+      </div>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Live sessions</h3><span class="chip cyan">${sessions.length}</span></div>
+        <div class="table-wrap"><table class="mod-table">
+          <thead><tr><th>Player</th><th>Signed in</th><th>Expires</th></tr></thead>
+          <tbody>
+            ${sessions.length ? sessions.slice(0, 12).map((s) => `
+              <tr>
+                <td><strong>${esc(s.display_name || s.username)}</strong><div class="cell-sub">@${esc(s.username)}</div></td>
+                <td class="cell-sub">${timeAgo(s.created_at)}</td>
+                <td class="cell-sub">${timeAgo(s.expires_at)}</td>
+              </tr>`).join('') : '<tr><td colspan="3"><div class="empty">No live sessions.</div></td></tr>'}
+          </tbody>
+        </table></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>Server errors</h3><span class="chip ${errors.length ? 'red' : 'green'}">${errors.length}</span></div>
+        <div class="panel-body tight table-wrap" style="max-height:320px;overflow-y:auto">
+          <table class="mod-table">
+            <tbody>
+              ${errors.length ? errors.map((e) => `
+                <tr><td style="font-family:var(--mono);font-size:11px;overflow-wrap:anywhere">${esc(e.message).slice(0, 400)}</td><td class="cell-sub">${timeAgo(e.ts)}</td></tr>`).join('') : '<tr><td><div class="empty">No errors captured.</div></td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Live action feed</h3><span class="chip cyan">REAL-TIME</span></div>
+        <div class="panel-body tight"><div class="feed" id="mon-feed"></div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Who is online</h3><span class="chip green" id="mon-online-count">${num((m.online || []).length)}</span></div>
+        <div class="panel-body"><div class="online-list" id="mon-online-list"></div></div>
+      </div>
+    </div>`;
+  renderMonitorLive();
+}
+
+function renderMonitorLive() {
+  const feed = $('#mon-feed');
+  if (feed) {
+    const items = state.liveEvents || [];
+    feed.innerHTML = items.length ? items.slice(0, 60).map(eventRow).join('')
+      : '<div class="empty">No events yet. Actions appear here the moment they happen.</div>';
+  }
+  const list = $('#mon-online-list');
+  if (list) {
+    const online = state.liveOnline || [];
+    list.innerHTML = online.length ? online.map((item) => `
+      <div class="online-card">
+        <span class="online-avatar">${esc(initials(item.displayName))}</span>
+        <div class="online-main">
+          <strong>${esc(item.displayName)}</strong>
+          <span>@${esc(item.username)} · LVL ${num(item.level)} · ${esc(item.platform || 'app')}</span>
+        </div>
+        <button class="btn btn-danger btn-xs" data-kick-online="${esc(item.userId)}">KICK</button>
+      </div>
+      <div class="cell-sub" style="padding:0 3px 4px">${esc(item.ip || '')} · ${esc(item.lastAction || '')} · ${timeAgo(item.lastSeen)}</div>`).join('')
+      : '<div class="empty">Nobody is connected right now.</div>';
+  }
 }
 
 // ===== database =====
@@ -1234,22 +1534,57 @@ async function handleAction(action, button) {
       openModal(`
         <p class="eyebrow">SUMMON PROTOCOL</p><h3>Create custom banner</h3>
         <form class="modal-form" id="banner-form">
-          <label class="field"><span>KIND</span><select class="input" name="kind"><option value="ken">KEN</option><option value="yen">YEN</option></select></label>
-          <label class="field"><span>FEATURED CHARACTER ID</span><input class="input" name="characterId" type="number" min="1" required placeholder="character id"></label>
-          <label class="field"><span>TITLE</span><input class="input" name="title" maxlength="80" placeholder="Radiant Summon // Frieren"></label>
-          <label class="field"><span>DAYS</span><input class="input" name="days" type="number" min="1" max="90" value="14"></label>
+          <label class="field"><span>SLOT</span>
+            <select class="input" name="slot"><option value="1">SLOT 1 — RADIANT</option><option value="2">SLOT 2 — AETHER</option></select>
+          </label>
+          ${characterPickerHtml('pick-banner')}
+          <label class="field"><span>TITLE (OPTIONAL)</span><input class="input" name="title" maxlength="80" placeholder="Radiant Summon // Frieren"></label>
+          <label class="field"><span>DAYS LIVE</span><input class="input" name="days" type="number" min="1" max="90" value="14"></label>
+          <p class="cell-sub">Both banners charge 1 Ken / 10 Ken. The current banner in that slot is replaced immediately.</p>
           <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-primary" type="submit">CREATE</button></div>
         </form>`);
+      wireCharacterPicker('pick-banner');
       $('#banner-form').addEventListener('submit', async (event) => {
         event.preventDefault();
         const form = new FormData(event.target);
+        const characterId = Number(form.get('characterId'));
+        if (!characterId) { toast('Pick a character from the suggestions first.', 'error'); return; }
         closeModal();
         try {
           await run('Banner created.', () => api('/moderation/banners', { method: 'POST', body: {
-            kind: form.get('kind'), characterId: Number(form.get('characterId')),
-            title: form.get('title'), days: Number(form.get('days'))
+            characterId, slot: Number(form.get('slot')), title: form.get('title'), days: Number(form.get('days'))
           } }));
-          loadEconomy();
+          loadBanners();
+        } catch (_) {}
+      });
+      return;
+    }
+
+    case 'queue-banner': {
+      openModal(`
+        <p class="eyebrow">SCHEDULED BANNER</p><h3>Queue a banner</h3>
+        <form class="modal-form" id="queue-form">
+          <label class="field"><span>GOES LIVE IN SLOT</span>
+            <select class="input" name="slot"><option value="1">SLOT 1</option><option value="2">SLOT 2</option></select>
+          </label>
+          ${characterPickerHtml('pick-queue')}
+          <label class="field"><span>TITLE (OPTIONAL)</span><input class="input" name="title" maxlength="80" placeholder="Aether Summon // Gojo"></label>
+          <label class="field"><span>DAYS LIVE</span><input class="input" name="days" type="number" min="1" max="90" value="14"></label>
+          <p class="cell-sub">A queued banner starts automatically when that slot's current banner ends. You can also force it live from the queue table.</p>
+          <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-gold" type="submit">QUEUE</button></div>
+        </form>`);
+      wireCharacterPicker('pick-queue');
+      $('#queue-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = new FormData(event.target);
+        const characterId = Number(form.get('characterId'));
+        if (!characterId) { toast('Pick a character from the suggestions first.', 'error'); return; }
+        closeModal();
+        try {
+          await run('Banner queued.', () => api('/moderation/banners/queue', { method: 'POST', body: {
+            characterId, slot: Number(form.get('slot')), title: form.get('title'), days: Number(form.get('days'))
+          } }));
+          loadBanners();
         } catch (_) {}
       });
       return;
@@ -1259,19 +1594,22 @@ async function handleAction(action, button) {
       openModal(`
         <p class="eyebrow">AUCTION HOUSE</p><h3>Spawn auction</h3>
         <form class="modal-form" id="auction-form">
-          <label class="field"><span>CHARACTER ID</span><input class="input" name="characterId" type="number" min="1" required></label>
+          ${characterPickerHtml('pick-auction')}
           <label class="field"><span>SLOT (1-3)</span><input class="input" name="slot" type="number" min="1" max="3" value="1"></label>
           <label class="field"><span>STARTING BID (YEN)</span><input class="input" name="startingBid" type="number" min="0" value="2500"></label>
           <label class="field"><span>HOURS</span><input class="input" name="hours" type="number" min="1" max="168" value="24"></label>
           <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-gold" type="submit">SPAWN</button></div>
         </form>`);
+      wireCharacterPicker('pick-auction');
       $('#auction-form').addEventListener('submit', async (event) => {
         event.preventDefault();
         const form = new FormData(event.target);
+        const characterId = Number(form.get('characterId'));
+        if (!characterId) { toast('Pick a character from the suggestions first.', 'error'); return; }
         closeModal();
         try {
           await run('Auction spawned.', () => api('/moderation/auctions', { method: 'POST', body: {
-            characterId: Number(form.get('characterId')), slot: Number(form.get('slot')),
+            characterId, slot: Number(form.get('slot')),
             startingBid: Number(form.get('startingBid')), hours: Number(form.get('hours'))
           } }));
           loadEconomy();
@@ -1283,6 +1621,22 @@ async function handleAction(action, button) {
     default:
       void userId;
   }
+}
+
+async function promoteQueue(id) {
+  if (!await confirmBox('Take this queued banner live right now? It replaces the current banner in that slot.', { title: 'Go live now', confirmLabel: 'GO LIVE' })) return;
+  try {
+    await run('Queued banner is now live.', () => api(`/moderation/banners/queue/${id}/promote`, { method: 'POST', body: {} }));
+    loadBanners();
+  } catch (_) {}
+}
+
+async function cancelQueue(id) {
+  if (!await confirmBox('Remove this banner from the queue?', { title: 'Cancel queued banner', danger: true })) return;
+  try {
+    await run('Queued banner removed.', () => api(`/moderation/banners/queue/${id}`, { method: 'DELETE' }));
+    loadBanners();
+  } catch (_) {}
 }
 
 // ===== events =====
@@ -1316,6 +1670,16 @@ function bind() {
   });
 
   $('#modal-root').addEventListener('click', (event) => {
+    const pick = event.target.closest('[data-pick-id]');
+    if (pick) {
+      const input = $(`#${pick.dataset.pickInput}`);
+      const hidden = $(`#${pick.dataset.pickInput}-id`);
+      const list = $(`#${pick.dataset.pickInput}-list`);
+      if (input) input.value = pick.dataset.pickName || '';
+      if (hidden) hidden.value = pick.dataset.pickId;
+      if (list) list.innerHTML = '';
+      return;
+    }
     if (event.target.closest('[data-close]')) closeModal();
   });
 
@@ -1352,6 +1716,12 @@ function bind() {
     if (catNext) { state.catalog.page += 1; return loadCatalog(); }
     const catTab = target.closest('[data-cat-tab]');
     if (catTab) { state.catalog.tab = catTab.dataset.catTab; state.catalog.page = 1; state.catalog.q = ''; return loadCatalog(); }
+    const catRecent = target.closest('[data-cat-recent]');
+    if (catRecent) { state.catalog.recent = !state.catalog.recent; state.catalog.page = 1; return loadCatalog(); }
+    const queueLive = target.closest('[data-queue-live]');
+    if (queueLive) return promoteQueue(Number(queueLive.dataset.queueLive));
+    const queueDel = target.closest('[data-queue-del]');
+    if (queueDel) return cancelQueue(Number(queueDel.dataset.queueDel));
 
     // dossier-specific actions (ban/mute/kick/notify/delete/give/pity)
     const dossierAct = target.closest('[data-dossier-act]');

@@ -11,7 +11,11 @@ const routes = require('./routes');
 
 live.hookConsole();
 initDB();
-setActivityListener((userId, kind, message, meta) => {
+// db.js calls the listener with ONE object: { userId, kind, message, meta }.
+// Destructuring it positionally used to make every player action arrive with an
+// empty message, which is why the feed only seemed to show moderation entries.
+setActivityListener((entry) => {
+  const { userId, kind, message, meta } = entry || {};
   const user = userId ? getUser(userId) : null;
   live.pushEvent(kind || 'activity', {
     userId,
@@ -21,6 +25,7 @@ setActivityListener((userId, kind, message, meta) => {
     meta
   });
 });
+live.startPresenceWatch();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;

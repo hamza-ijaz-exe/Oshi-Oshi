@@ -4,6 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
+// Telemetry bus only (no requires of its own), so importing it here is cycle-free.
+const live = require('./live');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'game.db');
@@ -652,6 +654,37 @@ function initDB() {
     db.exec('UPDATE banner_pity SET hard_pity = 90 WHERE guaranteed_featured = 1');
   }
 
+  // Two summon banners, both charging Ken. `slot` says which of the two
+  // positions a banner occupies so ensureBanners() can keep both filled, and
+  // banner_queue holds scheduled banners that go live when a slot frees up.
+  const bannerColumns = db.prepare('PRAGMA table_info(banners)').all().map((row) => row.name);
+  if (!bannerColumns.includes('slot')) {
+    db.exec('ALTER TABLE banners ADD COLUMN slot INTEGER NOT NULL DEFAULT 1');
+  }
+  // Both banners are Ken-only now (was: slot 1 Ken / slot 2 Yen).
+  db.prepare("UPDATE banners SET kind = 'ken' WHERE kind <> 'ken'").run();
+  // Place the live banners into slots, earliest ending first.
+  const liveBannerRows = db.prepare(
+    "SELECT id FROM banners WHERE active = 1 AND ends_at > ? ORDER BY ends_at ASC, id ASC"
+  ).all(now());
+  liveBannerRows.forEach((row, index) => {
+    db.prepare('UPDATE banners SET slot = ? WHERE id = ?').run(index + 1, row.id);
+  });
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS banner_queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      slot INTEGER NOT NULL DEFAULT 1,
+      kind TEXT NOT NULL DEFAULT 'ken',
+      title TEXT,
+      subtitle TEXT,
+      description TEXT,
+      featured_ids TEXT NOT NULL,
+      days INTEGER NOT NULL DEFAULT 14,
+      created_at INTEGER NOT NULL
+    );
+  `);
+
   // Manga support: the archive table keeps its name, but now records which side
   // of the AniList catalogue a row came from (plus chapter/volume counts).
   const animeColumns = db.prepare('PRAGMA table_info(anime)').all().map((row) => row.name);
@@ -772,6 +805,16 @@ function notify(userId, message, kind = 'info') {
   db.prepare(
     'INSERT INTO notifications (user_id, message, kind, created_at) VALUES (?, ?, ?, ?)'
   ).run(userId, message, kind, now());
+  // Player notifications are part of the live moderation feed too.
+  try {
+    const user = getUser(userId);
+    live.pushEvent('notification', {
+      userId,
+      username: user?.username || null,
+      displayName: user?.display_name || user?.username || null,
+      message
+    });
+  } catch (_) { /* telemetry must never break a notification */ }
 }
 
 function addTransaction(userId, currency, amount, reason, meta = null) {
