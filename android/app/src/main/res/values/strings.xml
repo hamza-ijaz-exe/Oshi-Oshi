@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Oshi Oshi</string>
+    <string name="retry">RETRY CONNECTION</string>
+    <string name="change_server">CHANGE SERVER ADDRESS</string>
+    <string name="offline_title">Can\'t reach the server</string>
+    <string name="offline_body">The game server is not responding. Check your connection, then retry — your progress is safe on the server.</string>
+    <string name="server_prompt">Game server address</string>
+    <string name="server_hint">https://your-server.example.com</string>
+    <string name="update_title">Update available</string>
+    <string name="update_body">A newer app version (%1$s) is available. Server content already updates live — this is only for the app itself.</string>
+    <string name="update_open">DOWNLOAD</string>
+    <string name="update_later">LATER</string>
+    <string name="releases_url">https://github.com/hamza-ijaz-exe/Oshi-Oshi/releases</string>
+</resources>

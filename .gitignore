@@ -1,0 +1,41 @@
+# --- Live game data (never commit live player saves) ---
+game/data/game.db
+game/data/game.db-wal
+game/data/game.db-shm
+game/data/*.tmp
+game/data/backups/
+
+# --- Raw scraper shards (180 MB; the catalogue lives in seed.db.gz) ---
+data/shards/
+
+# --- Dependencies & runtimes ---
+node_modules/
+.venv/
+venv/
+.runtime/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# --- Build output ---
+desktop/dist/
+desktop/out/
+desktop/node_modules/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+
+# --- Secrets & local config ---
+.env
+*.local.json
+# desktop/config.json is intentionally committed (no secrets): it is the
+# bundled fallback the shell copies into %APPDATA% on first run.
+
+# --- Editor / OS noise ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

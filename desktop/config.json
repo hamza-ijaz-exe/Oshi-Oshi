@@ -1,0 +1,11 @@
+{
+  "appUrl": "http://127.0.0.1:3000",
+  "windowedFallback": { "width": 1280, "height": 800 },
+  "allowDevTools": false,
+  "confirmQuit": true,
+  "updates": {
+    "enabled": true,
+    "owner": "hamza-ijaz-exe",
+    "repo": "Oshi-Oshi"
+  }
+}

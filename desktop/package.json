@@ -1,0 +1,60 @@
+{
+  "name": "oshi-oshi",
+  "productName": "Oshi Oshi",
+  "version": "1.0.0",
+  "description": "Oshi Oshi — anime character collection game (desktop shell)",
+  "main": "src/main.js",
+  "author": "hamza-ijaz-exe",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --publish never",
+    "release": "electron-builder --win --publish always"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "build": {
+    "appId": "com.oshioshi.desktop",
+    "productName": "Oshi Oshi",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "config.json",
+      "build/icon.png"
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Oshi Oshi",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Oshi-Oshi-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Oshi-Oshi-${version}.exe"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "hamza-ijaz-exe",
+      "repo": "Oshi-Oshi"
+    }
+  }
+}

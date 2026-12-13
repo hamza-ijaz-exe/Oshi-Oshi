@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0f14">
+  <meta name="description" content="Oshi Oshi — a multiplayer anime character collection game.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Oshi Oshi">
+  <meta name="oshi-build" content="oshi-oshi-shell-v80">
+  <title>Oshi Oshi // Character Collection</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.png" sizes="192x192">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/icon-512.png" sizes="512x512">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Orbitron:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true">
+    <symbol id="icon-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V21H3z"/><path d="M9 21v-7h6v7"/></symbol>
+    <symbol id="icon-summon" viewBox="0 0 24 24"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+    <symbol id="icon-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2"/><circle cx="17" cy="9" r="2"/><path d="M16 15a5 5 0 0 1 5 5v1"/></symbol>
+    <symbol id="icon-store" viewBox="0 0 24 24"><path d="M4 10h16v10H4z"/><path d="M3 10 5 4h14l2 6"/><path d="M9 20v-5h6v5"/></symbol>
+    <symbol id="icon-heart" viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z"/></symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="icon-ticket" viewBox="0 0 24 24"><path d="M3 9a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 7v10M16 7v10"/></symbol>
+    <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></symbol>
+    <symbol id="icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></symbol>
+    <symbol id="icon-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="icon-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="icon-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M12 3 2 21h20z"/><path d="M12 9v5M12 17h.01"/></symbol>
+    <symbol id="icon-logout" viewBox="0 0 24 24"><path d="M10 17l5-5-5-5M15 12H3"/><path d="M14 3h6v18h-6"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.4-2L20 9M4 15l2.5 2a7 7 0 0 0 11.4-2"/></symbol>
+    <symbol id="icon-chest" viewBox="0 0 24 24"><path d="M4 10h16v10H4z"/><path d="M3 10 5 6h14l2 4"/><path d="M9 14h6v3H9z"/></symbol>
+    <symbol id="icon-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r=".8" fill="currentColor"/><circle cx="15" cy="9" r=".8" fill="currentColor"/><circle cx="12" cy="12" r=".8" fill="currentColor"/><circle cx="9" cy="15" r=".8" fill="currentColor"/><circle cx="15" cy="15" r=".8" fill="currentColor"/></symbol>
+    <symbol id="icon-bolt" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="icon-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6z"/></symbol>
+    <symbol id="icon-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></symbol>
+    <symbol id="icon-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="icon-flame" viewBox="0 0 24 24"><path d="M12 22c4 0 7-2.7 7-7 0-3-2-5.5-4-8 0 3-1.5 4-3 4 0-4-2-7-3-8-1 5-4 7-4 12 0 4.3 3 7 7 7z"/></symbol>
+    <symbol id="icon-spark" viewBox="0 0 24 24"><path d="m12 2 1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8z"/></symbol>
+    <symbol id="icon-yen" viewBox="0 0 24 24"><path d="m7 4 5 7 5-7M12 11v9M8 13h8M8 17h8"/></symbol>
+    <symbol id="icon-megaphone" viewBox="0 0 24 24"><path d="M3 11v2a2 2 0 0 0 2 2h2l8 5V4L7 9H5a2 2 0 0 0-2 2z"/><path d="M19 8a5 5 0 0 1 0 8"/></symbol>
+    <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-6a8 8 0 0 1 8-9h2a8 8 0 0 1 8 4z"/><path d="M8 11h8M8 15h5"/></symbol>
+    <symbol id="icon-send" viewBox="0 0 24 24"><path d="m22 2-9.5 20-2-8.5L2 11z"/><path d="M22 2 10.5 13.5"/></symbol>
+    <symbol id="icon-edit" viewBox="0 0 24 24"><path d="M4 20h4L20 8l-4-4L4 16z"/><path d="m14 6 4 4"/></symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/><path d="M10 11v6M14 11v6"/></symbol>
+    <symbol id="icon-reply" viewBox="0 0 24 24"><path d="m10 9-6 5 6 5"/><path d="M4 14h9a6 6 0 0 0 6-6V6"/></symbol>
+    <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4z"/><path d="M12 15v6"/></symbol>
+    <symbol id="icon-chevron-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  </svg>
+
+  <div id="login-screen" class="login-screen">
+    <button class="mod-entry" data-action="open-moderation" aria-label="Moderation console" title="Moderation console">
+      <span data-icon="shield"></span>
+    </button>
+    <div class="login-art" id="login-art" aria-hidden="true"></div>
+    <div class="login-panel">
+      <div class="login-brand">
+        <div class="brand-mark">O</div>
+        <div>
+          <p class="eyebrow">CHARACTERS COLLECTION GAME</p>
+          <h1>OSHI OSHI</h1>
+        </div>
+      </div>
+      <div class="login-copy">
+        <p class="eyebrow accent">SECURE CHANNEL // LIVE SERVER</p>
+        <h2>Collect characters.<br><span>Build your roster.</span></h2>
+        <p>Summon characters, manage hunger and energy, win auctions, and outplay every player on the network.</p>
+      </div>
+      <div class="login-stats" id="login-stats"><span>Connecting to network…</span></div>
+      <div class="login-card">
+        <div class="segment" role="tablist">
+          <button class="segment-btn active" data-auth-mode="login" role="tab">SIGN IN</button>
+          <button class="segment-btn" data-auth-mode="register" role="tab">ENLIST</button>
+        </div>
+        <form id="auth-form" autocomplete="on">
+          <label class="field"><span>USER ID</span><input id="auth-username" name="username" type="text" minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" required autocomplete="username" placeholder="user_01"></label>
+          <label class="field register-only hidden" id="display-name-field"><span>DISPLAY NAME</span><input id="auth-display" name="displayName" type="text" maxlength="30" autocomplete="nickname" placeholder="Vesper-07"></label>
+          <label class="field"><span>ACCESS KEY</span><input id="auth-password" name="password" type="password" minlength="6" maxlength="128" required autocomplete="current-password" placeholder="••••••••"></label>
+          <p class="form-error" id="auth-error" role="alert"></p>
+          <button class="btn btn-primary btn-block" type="submit" id="auth-submit"><span class="btn-icon" data-auth-icon>→</span><span data-auth-label>ENTER THE GAME</span></button>
+        </form>
+        <p class="login-note">Sessions are held in memory. Refreshing or reopening this page always returns here.</p>
+      </div>
+      <div class="login-footer"><span id="server-status">SERVER // CONNECTING</span><span>OSHI OSHI OS v4.2</span></div>
+    </div>
+  </div>
+
+  <div id="app" class="app hidden">
+    <aside class="rail" id="app-rail" aria-label="Primary navigation">
+      <div class="rail-brand">
+        <span class="brand-mark small">O</span>
+        <div><strong>OSHI OSHI</strong><small>TACTICAL HUD</small></div>
+        <button class="icon-btn rail-close" data-action="nav-close" aria-label="Close menu"><span data-icon="x"></span></button>
+      </div>
+      <div class="rail-user"><span class="avatar" id="rail-avatar">O</span><div><strong id="rail-name">PLAYER</strong><small id="rail-level">LVL 1</small></div></div>
+      <nav class="rail-nav">
+        <button class="rail-link" data-view="dashboard" data-nav="dashboard"><span data-icon="home"></span><span>Dashboard</span></button>
+        <button class="rail-link" data-view="announcements" data-nav="announcements"><span data-icon="megaphone"></span><span>Announcements</span><span class="rail-dot hidden" data-announce-dot></span></button>
+        <button class="rail-link" data-view="chat" data-nav="chat"><span data-icon="chat"></span><span>Global Chat</span><span class="rail-dot rail-dot-green hidden" data-chat-dot></span></button>
+        <button class="rail-link" data-view="summon" data-nav="summon"><span data-icon="summon"></span><span>Summon</span></button>
+        <button class="rail-link" data-view="standard" data-nav="standard"><span data-icon="layers"></span><span>Standard Pulls</span></button>
+        <button class="rail-link" data-view="search" data-nav="search"><span data-icon="heart"></span><span>Index</span></button>
+        <button class="rail-link" data-view="roster" data-nav="roster"><span data-icon="users"></span><span>My Characters</span></button>
+        <button class="rail-link" data-view="needs" data-nav="needs"><span data-icon="alert"></span><span>Character Needs</span></button>
+        <button class="rail-link" data-view="work" data-nav="work"><span data-icon="clock"></span><span>Work &amp; Quests</span></button>
+        <button class="rail-link" data-view="market" data-nav="market"><span data-icon="store"></span><span>Market</span></button>
+        <button class="rail-link" data-view="auctions" data-nav="auctions"><span data-icon="bolt"></span><span>Auctions</span></button>
+        <button class="rail-link" data-view="arcade" data-nav="arcade"><span data-icon="dice"></span><span>Arcade &amp; Mini-Games</span></button>
+        <button class="rail-link" data-view="guess" data-nav="guess"><span data-icon="search"></span><span>Guess the Character</span></button>
+      </nav>
+      <div class="rail-foot"><span class="status-dot"></span><span>LINK STABLE</span><button class="icon-btn" data-action="logout" title="Sign out"><span data-icon="logout"></span></button></div>
+    </aside>
+    <div class="rail-backdrop" id="rail-backdrop" data-action="nav-close" aria-hidden="true"></div>
+
+    <div class="app-body">
+      <header class="topbar">
+        <button class="icon-btn mobile-menu-btn" data-action="nav-open" aria-label="Open menu" aria-controls="app-rail" aria-expanded="false"><span data-icon="menu"></span></button>
+        <div class="mobile-brand"><span class="brand-mark small">O</span><strong>OSHI OSHI</strong></div>
+        <div class="view-heading">
+          <p class="eyebrow" id="view-eyebrow">TACTICAL HUD</p>
+          <h1 id="view-title">Dashboard</h1>
+        </div>
+        <div class="top-actions">
+          <div class="currency-bar" id="currency-bar"></div>
+          <button class="icon-btn top-chat-btn" data-view="chat" data-nav="chat" aria-label="Global chat" title="Global chat"><span data-icon="chat"></span><span class="badge badge-green hidden" data-chat-badge>0</span></button>
+          <button class="icon-btn top-announce-btn" data-view="announcements" data-nav="announcements" aria-label="Announcements" title="Announcements"><span data-icon="megaphone"></span><span class="badge hidden" data-announce-badge>0</span></button>
+          <button class="icon-btn" data-action="notifications" aria-label="Notifications"><span data-icon="bell"></span><span class="badge hidden" id="bell-badge">0</span></button>
+          <button class="avatar-btn" data-action="account"><span class="avatar" id="top-avatar">O</span></button>
+        </div>
+      </header>
+      <main id="main" class="main" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

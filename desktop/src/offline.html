@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'">
+  <title>Oshi Oshi // Offline</title>
+  <style>
+    :root { --cyan:#4cd7f6; --text:#f2f5fa; --muted:#8b95a7; --panel:#161a23; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 28px;
+      color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(700px 400px at 10% -10%, rgba(6,182,212,.14), transparent 60%),
+        radial-gradient(600px 400px at 100% 100%, rgba(139,92,246,.1), transparent 60%),
+        #0d0f14;
+    }
+    .card {
+      width: min(460px, 100%); padding: 30px; text-align: center;
+      border: 1px solid rgba(255,255,255,.1); border-radius: 20px;
+      background: linear-gradient(160deg, rgba(24,29,39,.96), rgba(13,16,22,.98));
+      box-shadow: 0 24px 70px rgba(0,0,0,.5);
+      animation: rise .35s cubic-bezier(.22,1,.36,1) both;
+    }
+    @keyframes rise { from { opacity:0; transform: translateY(12px);} to { opacity:1; transform:none;} }
+    .mark {
+      width: 58px; height: 58px; margin: 0 auto 16px; border-radius: 17px;
+      display: grid; place-items: center; font-size: 26px; font-weight: 900;
+      background: linear-gradient(135deg, var(--cyan), #9beaff); color: #061015;
+      box-shadow: 0 0 34px rgba(76,215,246,.3);
+    }
+    .eyebrow { font-family: ui-monospace, monospace; font-size: 10px; letter-spacing: .16em; color: var(--cyan); text-transform: uppercase; }
+    h1 { margin: 6px 0 8px; font-size: 25px; letter-spacing: -.03em; }
+    p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+    .reason {
+      margin-top: 14px; padding: 10px 12px; border: 1px solid rgba(255,100,114,.28);
+      border-radius: 10px; background: rgba(255,100,114,.08); color: #ff9aa4;
+      font-family: ui-monospace, monospace; font-size: 11px; overflow-wrap: anywhere;
+    }
+    button {
+      margin-top: 18px; width: 100%; min-height: 46px; border: 0; border-radius: 12px;
+      background: linear-gradient(135deg, var(--cyan), #9fefff); color: #061015;
+      font-weight: 800; font-size: 13px; letter-spacing: .06em; cursor: pointer;
+      transition: transform .15s ease, filter .15s ease;
+    }
+    button:hover { transform: translateY(-1px); filter: brightness(1.06); }
+    button:active { transform: translateY(0); }
+    .hint { margin-top: 12px; font-family: ui-monospace, monospace; font-size: 10px; color: #687183; letter-spacing: .08em; }
+    .spin {
+      display: none; width: 15px; height: 15px; margin-left: 8px; vertical-align: -3px;
+      border: 2px solid rgba(0,0,0,.25); border-top-color: #061015; border-radius: 50%;
+      animation: spin .7s linear infinite;
+    }
+    .busy .spin { display: inline-block; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="mark">O</div>
+    <p class="eyebrow">SIGNAL LOST</p>
+    <h1>Can't reach the server</h1>
+    <p>The game server is not responding. Check your connection, then retry — your account and progress are safe on the server.</p>
+    <div class="reason" id="reason">Connecting…</div>
+    <button id="retry">RETRY CONNECTION<span class="spin"></span></button>
+    <div class="hint" id="hint">OSHI OSHI // DESKTOP SHELL</div>
+  </div>
+  <script src="./offline.js"></script>
+</body>
+</html>

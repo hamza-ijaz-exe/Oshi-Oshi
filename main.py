@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""
+Oshi Oshi — Wispbyte entry point.
+
+The game itself is a Node.js 24 service (it uses the built-in node:sqlite).
+Wispbyte Python containers do not ship Node, so this wrapper:
+
+  1. makes sure a Node >= 24 runtime exists, downloading the official build
+     into .runtime/ on first boot if it does not;
+  2. makes sure the app dependencies are installed (npm install --omit=dev);
+  3. starts `node server/index.js` and keeps it alive (restart on crash,
+     graceful stop on SIGTERM/SIGINT).
+
+Only the Python standard library is used, so requirements.txt stays empty.
+"""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+GAME_DIR = ROOT / "game"
+RUNTIME_DIR = ROOT / ".runtime"
+NODE_VERSION = os.environ.get("OSHI_NODE_VERSION", "v24.14.1")
+MIN_MAJOR = 24
+MAX_RESTART_BACKOFF = 60  # seconds
+FIRST_BOOT_TIMEOUT = 15 * 60  # downloading node + npm install can be slow
+
+
+def log(message: str) -> None:
+    print(f"[oshi] {message}", flush=True)
+
+
+def node_candidates():
+    """The node we would use if it is already installed."""
+    found = shutil.which("node")
+    if found:
+        yield found
+    for candidate in (
+        RUNTIME_DIR / NODE_VERSION / "bin" / "node",
+        RUNTIME_DIR / "bin" / "node",
+        Path("/usr/local/bin/node"),
+        Path("/usr/bin/node"),
+    ):
+        if candidate.exists():
+            yield str(candidate)
+
+
+def node_major(path: str) -> int:
+    try:
+        out = subprocess.run(
+            [path, "--version"], capture_output=True, text=True, timeout=20
+        )
+        version = (out.stdout or out.stderr or "").strip().lstrip("vV")
+        return int(version.split(".")[0])
+    except Exception:
+        return 0
+
+
+def ensure_node() -> str:
+    for candidate in node_candidates():
+        major = node_major(candidate)
+        if major >= MIN_MAJOR:
+            log(f"using node {candidate} (major {major})")
+            return candidate
+
+    log(f"node >= {MIN_MAJOR} not found — downloading {NODE_VERSION}")
+    return str(download_node())
+
+
+def download_node() -> Path:
+    import platform as _platform
+
+    system = sys.platform
+    machine = _platform.machine().lower()
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine, "x64")
+
+    if system.startswith("linux"):
+        platform_tag = f"linux-{arch}"
+        archive_name = f"node-{NODE_VERSION}-{platform_tag}.tar.xz"
+    elif system == "darwin":
+        platform_tag = f"darwin-{arch}"
+        archive_name = f"node-{NODE_VERSION}-{platform_tag}.tar.xz"
+    elif system == "win32":
+        platform_tag = f"win-{arch}"
+        archive_name = f"node-{NODE_VERSION}-{platform_tag}.zip"
+    else:
+        raise RuntimeError(f"Unsupported platform: {system}/{machine}")
+
+    url = f"https://nodejs.org/dist/{NODE_VERSION}/{archive_name}"
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    archive_path = RUNTIME_DIR / archive_name
+    log(f"downloading {url}")
+
+    request = urllib.request.Request(url, headers={"User-Agent": "oshi-oshi-deploy"})
+    with urllib.request.urlopen(request, timeout=300) as response, open(archive_path, "wb") as handle:
+        shutil.copyfileobj(response, handle, length=1024 * 1024)
+
+    log("extracting runtime")
+    if archive_path.suffix == ".zip":
+        with zipfile.ZipFile(archive_path) as bundle:
+            bundle.extractall(RUNTIME_DIR)
+    else:
+        with tarfile.open(archive_path) as bundle:
+            bundle.extractall(RUNTIME_DIR, filter="data")
+    archive_path.unlink(missing_ok=True)
+
+    # Node tarballs unpack to <name>/bin/node (or <name>/node.exe on Windows).
+    for candidate in RUNTIME_DIR.rglob("node*"):
+        if candidate.is_file() and candidate.name in ("node", "node.exe"):
+            candidate.chmod(candidate.stat().st_mode | 0o111)
+            major = node_major(str(candidate))
+            if major >= MIN_MAJOR:
+                log(f"runtime ready: {candidate}")
+                return candidate
+    raise RuntimeError("Node download succeeded but no node binary was found.")
+
+
+def ensure_dependencies(node: str) -> None:
+    node_path = Path(node)
+    npm = node_path.parent / ("npm.cmd" if os.name == "nt" else "npm")
+    if not npm.exists():
+        npm = shutil.which("npm") or npm
+
+    marker = GAME_DIR / "node_modules" / "express" / "package.json"
+    if marker.exists():
+        log("dependencies already installed")
+        return
+
+    log("installing app dependencies (npm install --omit=dev)")
+    env = {**os.environ, "npm_config_update_notifier": "false"}
+    result = subprocess.run(
+        [str(npm), "install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"],
+        cwd=str(GAME_DIR),
+        env=env,
+        timeout=FIRST_BOOT_TIMEOUT,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"npm install failed with exit code {result.returncode}")
+    log("dependencies installed")
+
+
+def server_env(node: str) -> dict:
+    env = dict(os.environ)
+    env.setdefault("HOST", "0.0.0.0")
+    env.setdefault("MODERATION_KEY", "hamza1144313454")
+    env.setdefault("TRUST_PROXY", "1")
+    env.setdefault("NODE_ENV", "production")
+    # Wispbyte exposes SERVER_PORT; fall back to PORT / 3000.
+    port = env.get("SERVER_PORT") or env.get("PORT") or "3000"
+    env["PORT"] = str(port)
+    # The native shells are the only clients allowed through the gate.
+    env.setdefault("APP_LOCK", "1")
+    # Keep the runtime inside the workspace (Wiskbyte disks are usually read-only
+    # outside the project directory).
+    env.setdefault("TMPDIR", str(ROOT / ".tmp"))
+    (ROOT / ".tmp").mkdir(parents=True, exist_ok=True)
+    env["PATH"] = f"{Path(node).parent}{os.pathsep}{env.get('PATH', '')}"
+    return env
+
+
+def run_server(node: str) -> int:
+    env = server_env(node)
+    log(f"starting game server on port {env['PORT']}")
+    process = subprocess.Popen([node, "server/index.js"], cwd=str(GAME_DIR), env=env)
+
+    stopping = {"flag": False}
+
+    def forward(signum, _frame):
+        stopping["flag"] = True
+        log(f"received signal {signum}, stopping server")
+        try:
+            process.send_signal(signal.SIGTERM)
+        except Exception:
+            process.terminate()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, forward)
+        except Exception:
+            pass
+
+    while not stopping["flag"]:
+        code = process.wait()
+        if stopping["flag"]:
+            break
+        log(f"server exited with code {code}; restarting in 3s")
+        time.sleep(3)
+        process = subprocess.Popen([node, "server/index.js"], cwd=str(GAME_DIR), env=env)
+
+    return process.returncode or 0
+
+
+def main() -> int:
+    log(f"workspace: {ROOT}")
+    started = time.time()
+    try:
+        node = ensure_node()
+        ensure_dependencies(node)
+    except Exception as error:  # noqa: BLE001 - surface the reason and retry loop
+        log(f"bootstrap failed: {error}")
+        if time.time() - started < FIRST_BOOT_TIMEOUT:
+            log("retrying bootstrap in 15s")
+            time.sleep(15)
+            return main()
+        return 1
+
+    log(f"bootstrap finished in {time.time() - started:.1f}s")
+    return run_server(node)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(0)

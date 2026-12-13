@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The game may be served over plain HTTP on a self-hosted IP:port as well as
+     HTTPS, so cleartext stays permitted (this mirrors android:usesCleartextTraffic).
+     Swap base-config to cleartextTrafficPermitted="false" once the server is
+     behind TLS — HTTPS keeps working either way. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

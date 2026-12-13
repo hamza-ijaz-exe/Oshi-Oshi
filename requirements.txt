@@ -1,0 +1,12 @@
+# Oshi Oshi — server dependencies
+#
+# The game service runs on Node.js 24 (see main.py, which provisions Node
+# automatically). main.py itself uses only the Python standard library, so
+# there is nothing to pip-install.
+#
+# Kept as an explicit file because Wispbyte (and most PaaS hosts) run
+# `pip install -r requirements.txt` on deploy.
+#
+# If you ever add Python tooling for the moderation console or the dataset
+# scraper, list it here, e.g.:
+#   requests>=2.31

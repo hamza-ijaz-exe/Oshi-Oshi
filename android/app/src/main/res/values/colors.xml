@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="oshi_bg">#0D0F14</color>
+    <color name="oshi_panel">#161A23</color>
+    <color name="oshi_cyan">#4CD7F6</color>
+    <color name="oshi_text">#F2F5FA</color>
+    <color name="oshi_muted">#8B95A7</color>
+    <color name="oshi_red">#FF6472</color>
+</resources>

@@ -1,0 +1,1716 @@
+'use strict';
+/* Oshi Oshi Moderation Console client. Talks to /api/moderation/* with a
+   short-lived token issued by the moderation password, and keeps a live SSE
+   feed open while the Overview section is visible. */
+
+const APP_KEY = 'oshi-oshi-native-client-2026-v1'; // same key the native shells send
+
+const state = {
+  token: sessionStorage.getItem('oshi_mod_token') || '',
+  section: 'overview',
+  overview: null,
+  players: { q: '', sort: 'worth', page: 1, total: 0, pages: 1, list: [] },
+  dossier: null,
+  dossierTab: 'account',
+  announcements: { list: [], kinds: [], totalPlayers: 0 },
+  annEdit: null,
+  chat: { list: [], busy: false },
+  catalog: { tab: 'media', q: '', type: 'ALL', source: 'ALL', rarity: '', page: 1, pages: 1, total: 0, items: [] },
+  banners: null,
+  economy: null,
+  db: null,
+  settings: null,
+  logs: { logs: [], events: [] },
+  es: null,
+  poll: null
+};
+
+const SECTIONS = {
+  overview: ['SYSTEM TELEMETRY', 'Overview & Live'],
+  players: ['ACCOUNT CONTROL', 'Players'],
+  announcements: ['BROADCAST UPLINK', 'Announcements'],
+  chat: ['OPEN FREQUENCY', 'Global Chat'],
+  catalog: ['ARCHIVE DATABASE', 'Anime & Manga DB'],
+  banners: ['SUMMON PROTOCOL', 'Banners & Pity'],
+  economy: ['MARKET & MATCHES', 'Economy & Matches'],
+  database: ['PERSISTENCE LAYER', 'Database'],
+  server: ['HOST CONFIGURATION', 'Server Controls'],
+  logs: ['DIAGNOSTICS', 'Logs']
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[char]));
+}
+function num(value) { return new Intl.NumberFormat('en-US').format(Math.round(Number(value) || 0)); }
+function bytes(value) {
+  const n = Number(value) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+function timeAgo(stamp) {
+  const diff = Math.max(0, Date.now() - Number(stamp || 0));
+  if (diff < 60000) return 'just now';
+  if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+  return `${Math.floor(diff / 86400000)}d ago`;
+}
+function clock(ms) {
+  const total = Math.max(0, Math.floor(Number(ms) || 0));
+  const d = Math.floor(total / 86400000);
+  const h = Math.floor((total % 86400000) / 3600000);
+  const m = Math.floor((total % 3600000) / 60000);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m ${Math.floor((total % 60000) / 1000)}s`;
+}
+function currency(value, type = 'yen') {
+  return type === 'ken' ? `${num(value)} KEN` : `¥${num(value)}`;
+}
+function initials(value) {
+  const text = String(value || 'M').trim();
+  const parts = text.split(/[\s_-]+/).filter(Boolean);
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : text.slice(0, 2)).toUpperCase();
+}
+function debounce(fn, ms = 280) {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+
+// ===== transport =====
+async function api(path, options = {}) {
+  const headers = {
+    Accept: 'application/json',
+    'X-Oshi-App-Key': APP_KEY,
+    'X-Oshi-Client': 'electron'
+  };
+  if (state.token) headers['X-Moderation-Token'] = state.token;
+  if (options.raw) {
+    headers['Content-Type'] = 'application/octet-stream';
+  } else if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  let response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method: options.method || 'GET',
+      headers,
+      body: options.raw ? options.body : (options.body !== undefined ? JSON.stringify(options.body) : undefined)
+    });
+  } catch (_) {
+    throw new Error('Cannot reach the game server.');
+  }
+  if (response.status === 401) {
+    lockConsole('Moderation session expired. Sign in again.');
+    throw new Error('Session expired.');
+  }
+  let data = null;
+  const text = await response.text();
+  if (text) { try { data = JSON.parse(text); } catch (_) { data = null; } }
+  if (!response.ok) {
+    const error = new Error(data?.error || `Request failed (${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function toast(message, kind = '') {
+  const root = $('#mod-toast-root');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = `mod-toast ${kind}`;
+  el.textContent = message;
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+// ===== modal / confirm =====
+function closeModal() { $('#modal-root').innerHTML = ''; }
+
+function openModal(html) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="confirm-overlay"><div class="confirm-card">${html}</div></div>`;
+  $('.confirm-overlay', root).addEventListener('click', (event) => {
+    if (event.target.classList.contains('confirm-overlay')) closeModal();
+  });
+  hydrateIcons(root);
+  return root;
+}
+function hydrateIcons(root = document) {
+  // icons are already inline <svg><use>; nothing to swap, kept for symmetry
+  void root;
+}
+
+function confirmBox(message, options = {}) {
+  return new Promise((resolve) => {
+    const root = $('#modal-root');
+    root.innerHTML = `
+      <div class="confirm-overlay">
+        <div class="confirm-card" role="alertdialog" aria-modal="true">
+          <p class="eyebrow">${esc(options.eyebrow || 'CONFIRM ACTION')}</p>
+          <h3>${esc(options.title || 'Are you sure?')}</h3>
+          <p>${esc(message)}</p>
+          ${options.detail ? `<p class="mono" style="margin-top:8px;color:var(--muted-2);font-size:11px">${esc(options.detail)}</p>` : ''}
+          <div class="confirm-actions">
+            <button class="btn btn-ghost" data-no>CANCEL</button>
+            <button class="btn ${options.danger ? 'btn-danger' : 'btn-primary'}" data-yes>${esc(options.confirmLabel || 'CONFIRM')}</button>
+          </div>
+        </div>
+      </div>`;
+    const finish = (value) => { root.innerHTML = ''; resolve(value); };
+    $('[data-yes]', root).addEventListener('click', () => finish(true));
+    $('[data-no]', root).addEventListener('click', () => finish(false));
+    $('.confirm-overlay', root).addEventListener('click', (event) => {
+      if (event.target.classList.contains('confirm-overlay')) finish(false);
+    });
+    $('[data-yes]', root).focus();
+  });
+}
+
+// ===== markdown (announcements preview) =====
+function mdInline(text) {
+  const codes = [];
+  let out = esc(text).replace(/`([^`\n]+)`/g, (_, code) => {
+    codes.push(code);
+    return `\u0001${codes.length - 1}\u0001`;
+  });
+  out = out
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+    .replace(/(^|[^\w*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/(^|[^\w_])_([^_\n]+)_/g, '$1<em>$2</em>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) =>
+      `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  return out.replace(/\u0001(\d+)\u0001/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+}
+function renderMarkdown(text) {
+  const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let para = [], list = '', listItems = [], quote = [], fenced = false, code = [];
+  const flushPara = () => { if (para.length) { out.push(`<p>${mdInline(para.join('\n')).replace(/\n/g, '<br>')}</p>`); para = []; } };
+  const flushList = () => { if (list) { out.push(`<${list}>${listItems.map((i) => `<li>${mdInline(i)}</li>`).join('')}</${list}>`); list = ''; listItems = []; } };
+  const flushQuote = () => { if (quote.length) { out.push(`<blockquote>${quote.map(mdInline).join('<br>')}</blockquote>`); quote = []; } };
+  const flushAll = () => { flushPara(); flushList(); flushQuote(); };
+  for (const raw of lines) {
+    const line = raw.replace(/\s+$/, '');
+    if (/^\s*```/.test(line)) {
+      if (fenced) { out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`); code = []; fenced = false; }
+      else { flushAll(); fenced = true; }
+      continue;
+    }
+    if (fenced) { code.push(raw); continue; }
+    if (!line.trim()) { flushAll(); continue; }
+    const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+    if (heading) { flushAll(); out.push(`<h${heading[1].length + 2}>${mdInline(heading[2])}</h${heading[1].length + 2}>`); continue; }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(line.trim())) { flushAll(); out.push('<hr>'); continue; }
+    const quoted = /^>\s?(.*)$/.exec(line);
+    if (quoted) { flushPara(); flushList(); quote.push(quoted[1]); continue; }
+    const bullet = /^[-*]\s+(.+)$/.exec(line);
+    if (bullet) { flushPara(); flushQuote(); if (list !== 'ul') { flushList(); list = 'ul'; } listItems.push(bullet[1]); continue; }
+    const ordered = /^\d+\.\s+(.+)$/.exec(line);
+    if (ordered) { flushPara(); flushQuote(); if (list !== 'ol') { flushList(); list = 'ol'; } listItems.push(ordered[1]); continue; }
+    if (list || quote.length) flushAll();
+    para.push(line);
+  }
+  if (fenced && code.length) out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+  flushAll();
+  return out.join('') || '<p>Nothing here yet.</p>';
+}
+
+// ===== auth =====
+async function unlock(password) {
+  const data = await api('/moderation/login', { method: 'POST', body: { password } });
+  state.token = data.token;
+  sessionStorage.setItem('oshi_mod_token', data.token);
+  sessionStorage.setItem('oshi_mod_expires', String(data.expiresAt || 0));
+  enterConsole();
+}
+
+function lockConsole(message = '') {
+  state.token = '';
+  sessionStorage.removeItem('oshi_mod_token');
+  sessionStorage.removeItem('oshi_mod_expires');
+  stopStream();
+  clearInterval(state.poll);
+  state.poll = null;
+  $('#mod-app').classList.add('hidden');
+  $('#mod-login').classList.remove('hidden');
+  if (message) $('#mod-login-error').textContent = message;
+}
+
+async function restoreSession() {
+  if (!state.token) return false;
+  try {
+    const data = await api('/moderation/session');
+    return Boolean(data.valid);
+  } catch (_) {
+    return false;
+  }
+}
+
+function enterConsole() {
+  $('#mod-login').classList.add('hidden');
+  $('#mod-app').classList.remove('hidden');
+  $('#mod-login-error').textContent = '';
+  goto(state.section || 'overview');
+  startStream();
+}
+
+// ===== navigation =====
+function goto(section) {
+  if (!SECTIONS[section]) section = 'overview';
+  state.section = section;
+  $$('.mod-link').forEach((btn) => btn.classList.toggle('active', btn.dataset.section === section));
+  const [eyebrow, title] = SECTIONS[section];
+  $('#mod-eyebrow').textContent = eyebrow;
+  $('#mod-title').textContent = title;
+  $('#mod-main').innerHTML = `<div class="panel"><div class="panel-body"><div class="empty"><span class="spin"></span><br><br>Loading ${esc(title.toLowerCase())}…</div></div></div>`;
+  loadSection(section);
+}
+
+async function loadSection(section) {
+  try {
+    if (section === 'overview') await loadOverview();
+    else if (section === 'players') await loadPlayers();
+    else if (section === 'announcements') await loadAnnouncements();
+    else if (section === 'chat') await loadChat();
+    else if (section === 'catalog') await loadCatalog();
+    else if (section === 'banners' || section === 'economy') await loadEconomy();
+    else if (section === 'database') await loadDb();
+    else if (section === 'server') await loadSettings();
+    else if (section === 'logs') await loadLogs();
+  } catch (error) {
+    $('#mod-main').innerHTML = `<div class="panel"><div class="panel-body"><div class="empty"><strong>Could not load this section.</strong>${esc(error.message)}</div></div></div>`;
+  }
+}
+
+// ===== SSE live feed =====
+function startStream() {
+  if (state.es) return;
+  try {
+    const es = new EventSource(`/api/moderation/stream?token=${encodeURIComponent(state.token)}`);
+    state.es = es;
+    es.addEventListener('open', () => setLive(true));
+    es.addEventListener('close', () => setLive(false));
+    es.addEventListener('snapshot', (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        state.liveOnline = data.online || [];
+        state.liveEvents = data.events || [];
+        state.liveLogs = data.logs || [];
+        if (state.section === 'overview') renderOverviewLive();
+      } catch (_) {}
+    });
+    es.addEventListener('event', (event) => {
+      try {
+        const entry = JSON.parse(event.data);
+        state.liveEvents = [entry, ...(state.liveEvents || [])].slice(0, 150);
+        if (state.section === 'overview') renderOverviewLive();
+      } catch (_) {}
+    });
+    es.addEventListener('presence', (event) => {
+      try {
+        state.liveOnline = JSON.parse(event.data) || [];
+        if (state.section === 'overview') renderOverviewLive();
+        paintOnlineChip();
+      } catch (_) {}
+    });
+    es.addEventListener('log', (event) => {
+      try {
+        state.liveLogs = [JSON.parse(event.data), ...(state.liveLogs || [])].slice(0, 100);
+        if (state.section === 'overview') renderOverviewLive();
+      } catch (_) {}
+    });
+    es.onerror = () => setLive(false);
+  } catch (_) {
+    setLive(false);
+  }
+}
+
+function stopStream() {
+  if (state.es) { try { state.es.close(); } catch (_) {} state.es = null; }
+  setLive(false);
+}
+
+function setLive(on) {
+  $('#mod-live-dot').classList.toggle('on', Boolean(on));
+  $('#mod-live-label').textContent = on ? 'LIVE FEED' : 'RECONNECTING…';
+}
+
+function paintOnlineChip() {
+  const count = (state.liveOnline || []).length;
+  const chip = $('#mod-online-chip');
+  if (chip) chip.textContent = `${count} ONLINE`;
+}
+
+// ===== overview =====
+async function loadOverview() {
+  const data = await api('/moderation/overview');
+  state.overview = data;
+  if (!state.liveOnline) state.liveOnline = data.online || [];
+  if (!state.liveEvents) state.liveEvents = [];
+  if (!state.liveLogs) state.liveLogs = [];
+  $('#mod-uptime').textContent = `UP ${clock(data.uptimeSec * 1000)}`;
+  paintOnlineChip();
+
+  const o = data;
+  $('#mod-main').innerHTML = `
+    <div class="grid grid-4">
+      <div class="metric is-hot"><div class="metric-label"><span>Players</span><span>USERS</span></div><div class="metric-value">${num(o.users.total)}</div><div class="metric-sub">${num(o.users.banned)} BANNED · ${num(o.users.muted)} MUTED</div></div>
+      <div class="metric is-good"><div class="metric-label"><span>Online now</span><span>LIVE</span></div><div class="metric-value" id="ov-online">${num(o.onlineCount)}</div><div class="metric-sub">ACTIVE IN LAST 2 MIN</div></div>
+      <div class="metric"><div class="metric-label"><span>Catalogue</span><span>ARCHIVE</span></div><div class="metric-value">${num(o.catalog.totalMedia)}<small> titles</small></div><div class="metric-sub">${num(o.catalog.animeCount)} ANIME · ${num(o.catalog.mangaCount)} MANGA</div></div>
+      <div class="metric"><div class="metric-label"><span>Characters</span><span>INDEX</span></div><div class="metric-value">${num(o.catalog.totalCharacters)}</div><div class="metric-sub">${num(o.catalog.rarities.Legendary || 0)} LEGENDARY · ${num(o.catalog.rarities.Epic || 0)} EPIC</div></div>
+      <div class="metric is-warn"><div class="metric-label"><span>Yen in circulation</span><span>ECONOMY</span></div><div class="metric-value">${num(o.users.totalYen)}</div><div class="metric-sub">${o.net24h.yen >= 0 ? '+' : ''}${num(o.net24h.yen)} LAST 24H</div></div>
+      <div class="metric is-warn"><div class="metric-label"><span>Ken in circulation</span><span>ECONOMY</span></div><div class="metric-value">${num(o.users.totalKen)}</div><div class="metric-sub">${o.net24h.ken >= 0 ? '+' : ''}${num(o.net24h.ken)} LAST 24H</div></div>
+      <div class="metric"><div class="metric-label"><span>Database</span><span>DISK</span></div><div class="metric-value">${bytes(o.db.sizeBytes)}</div><div class="metric-sub">WAL ${bytes(o.db.walBytes)} · SEED ${bytes(o.db.seedBytes)}</div></div>
+      <div class="metric"><div class="metric-label"><span>Process</span><span>NODE</span></div><div class="metric-value">${o.memoryMb}<small> MB</small></div><div class="metric-sub">HEAP ${o.heapMb} MB · UP ${clock(o.uptimeSec * 1000)}</div></div>
+    </div>
+
+    <div class="grid grid-3">
+      <div class="panel" style="grid-column: span 2">
+        <div class="panel-head"><h3>Live action feed</h3><span class="chip cyan">REAL-TIME</span></div>
+        <div class="panel-body tight"><div class="feed" id="ov-feed"></div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Who is online</h3><span class="chip green" id="ov-online-count">${num(o.onlineCount)}</span></div>
+        <div class="panel-body"><div class="online-list" id="ov-online-list"></div></div>
+      </div>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Live server activity</h3><span class="chip">${num(o.active.roster)} ROSTER</span></div>
+        <div class="panel-body">
+          <div class="kv-grid">
+            <div class="kv"><span>Active roster</span><strong>${num(o.active.roster)}</strong></div>
+            <div class="kv"><span>Runaways</span><strong>${num(o.active.runaway)}</strong></div>
+            <div class="kv"><span>Auctions</span><strong>${num(o.active.auctions)}</strong></div>
+            <div class="kv"><span>Market listings</span><strong>${num(o.active.listings)}</strong></div>
+            <div class="kv"><span>Guess lobbies</span><strong>${num(o.active.lobbies)}</strong></div>
+            <div class="kv"><span>Quests / Idle</span><strong>${num(o.active.quests)} / ${num(o.active.idle)}</strong></div>
+            <div class="kv"><span>Chat messages</span><strong>${num(o.active.chatMessages)}</strong></div>
+            <div class="kv"><span>Announcements</span><strong>${num(o.active.announcements)}</strong></div>
+          </div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Server console</h3><button class="btn btn-ghost btn-sm" data-goto="logs">OPEN LOGS</button></div>
+        <div class="panel-body tight"><div class="feed" id="ov-logs"></div></div>
+      </div>
+    </div>`;
+  renderOverviewLive();
+}
+
+function renderOverviewLive() {
+  const feed = $('#ov-feed');
+  if (feed) {
+    const items = state.liveEvents || [];
+    feed.innerHTML = items.length ? items.slice(0, 60).map(eventRow).join('')
+      : '<div class="empty">No events yet. Actions appear here the moment they happen.</div>';
+  }
+  const logs = $('#ov-logs');
+  if (logs) {
+    const rows = (state.liveLogs || []).slice(0, 30);
+    logs.innerHTML = rows.length ? rows.map((log) => `
+      <div class="feed-item">
+        <span class="feed-icon ${log.level === 'error' ? 'k-error' : ''}">${log.level === 'error' ? '!' : 'i'}</span>
+        <div class="feed-body"><p style="font-family:var(--mono);font-size:11px">${esc(log.message).slice(0, 300)}</p><span>${timeAgo(log.ts)}</span></div>
+      </div>`).join('') : '<div class="empty">Console is quiet.</div>';
+  }
+  const list = $('#ov-online-list');
+  if (list) {
+    const online = state.liveOnline || [];
+    list.innerHTML = online.length ? online.map((item) => `
+      <div class="online-card">
+        <span class="online-avatar">${esc(initials(item.displayName))}</span>
+        <div class="online-main">
+          <strong>${esc(item.displayName)}</strong>
+          <span>@${esc(item.username)} · LVL ${num(item.level)} · ${esc(item.platform || 'app')}</span>
+        </div>
+        <button class="btn btn-danger btn-xs" data-kick-online="${esc(item.userId)}">KICK</button>
+      </div>
+      <div class="cell-sub" style="padding:0 3px 4px">${esc(item.ip || '')} · ${esc(item.lastAction || '')} · ${timeAgo(item.lastSeen)}</div>`).join('')
+      : '<div class="empty">Nobody is connected right now.</div>';
+    const count = $('#ov-online-count');
+    if (count) count.textContent = num(online.length);
+    const metric = $('#ov-online');
+    if (metric) metric.textContent = num(online.length);
+  }
+}
+
+function eventRow(entry) {
+  const kind = String(entry.kind || 'system');
+  const glyph = {
+    summon: 'S', moderation: 'M', announcement: 'A', transfer: '$', gift: '+',
+    error: '!', account: 'U', login: 'U', market: 'M', auction: 'B', import: 'I'
+  }[kind] || '•';
+  const who = entry.displayName || entry.username;
+  return `
+    <div class="feed-item">
+      <span class="feed-icon k-${esc(kind)}">${glyph}</span>
+      <div class="feed-body">
+        <p>${who ? `<strong>${esc(who)}</strong> · ` : ''}${esc(entry.message || kind)}</p>
+        <span>${esc(kind.toUpperCase())}${entry.platform ? ` · ${esc(entry.platform)}` : ''} · ${timeAgo(entry.ts)}</span>
+      </div>
+    </div>`;
+}
+
+// ===== players =====
+async function loadPlayers() {
+  const { q, sort, page } = state.players;
+  const data = await api(`/moderation/players?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}&page=${page}&limit=40`);
+  state.players.list = data.players || [];
+  state.players.total = data.total;
+  state.players.pages = data.pages;
+  renderPlayers();
+  if (state.dossier) loadDossier(state.dossier.player.id, true);
+}
+
+function renderPlayers() {
+  const { list, q, sort, page, pages, total } = state.players;
+  $('#mod-main').innerHTML = `
+    <div class="panel">
+      <div class="panel-head">
+        <h3>Player directory</h3>
+        <span class="chip">${num(total)} TOTAL</span>
+      </div>
+      <div class="panel-body">
+        <div class="toolbar">
+          <input class="input grow" id="pl-search" placeholder="Search username, display name or id…" value="${esc(q)}">
+          <select class="input" id="pl-sort" style="width:auto">
+            <option value="worth" ${sort === 'worth' ? 'selected' : ''}>NET WORTH</option>
+            <option value="online" ${sort === 'online' ? 'selected' : ''}>ONLINE FIRST</option>
+            <option value="power" ${sort === 'power' ? 'selected' : ''}>POWER</option>
+            <option value="newest" ${sort === 'newest' ? 'selected' : ''}>NEWEST</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="mod-table">
+          <thead><tr><th>Player</th><th>Status</th><th class="num">Level</th><th class="num">Roster</th><th class="num">Power</th><th class="num">Net worth</th><th>Last seen</th></tr></thead>
+          <tbody>
+            ${list.length ? list.map((p) => `
+              <tr class="clickable" data-player="${esc(p.id)}">
+                <td>
+                  <div class="cell-main">
+                    <span class="dot ${p.online ? 'on' : ''} ${p.isBanned ? 'banned' : ''} ${p.isMuted ? 'muted-dot' : ''}"></span>
+                    <div><strong>${esc(p.displayName)}</strong><div class="cell-sub">@${esc(p.username)}</div></div>
+                  </div>
+                </td>
+                <td>${p.isBanned ? '<span class="chip red">BANNED</span>' : p.isMuted ? '<span class="chip gold">MUTED</span>' : p.online ? `<span class="chip green">${esc((p.platform || 'app').toUpperCase())}</span>` : '<span class="chip">OFFLINE</span>'}</td>
+                <td class="num">${num(p.level)}</td>
+                <td class="num">${num(p.rosterCount)}/${num(p.rosterSlots)}</td>
+                <td class="num">${num(p.power)}</td>
+                <td class="num">${currency(p.totalWorth)}</td>
+                <td class="cell-sub">${timeAgo(p.lastSeen)}</td>
+              </tr>`).join('') : '<tr><td colspan="7"><div class="empty">No players match that search.</div></td></tr>'}
+          </tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span>PAGE ${num(page)} / ${num(pages)}</span>
+        <div class="row">
+          <button class="btn btn-ghost btn-sm" id="pl-prev" ${page <= 1 ? 'disabled' : ''}>PREV</button>
+          <button class="btn btn-ghost btn-sm" id="pl-next" ${page >= pages ? 'disabled' : ''}>NEXT</button>
+        </div>
+      </div>
+    </div>
+    <div id="dossier-slot"></div>`;
+  if (state.dossier) renderDossier();
+}
+
+async function loadDossier(userId, keepScroll = false) {
+  state.dossier = { player: { id: userId } };
+  const data = await api(`/moderation/players/${encodeURIComponent(userId)}`);
+  state.dossier = data;
+  if (state.section === 'players') {
+    renderDossier();
+    if (!keepScroll) $('#dossier-slot')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function renderDossier() {
+  const slot = $('#dossier-slot');
+  if (!slot || !state.dossier) return;
+  const d = state.dossier;
+  const p = d.player;
+  const tabs = [
+    ['account', 'ACCOUNT'], ['roster', 'ROSTER'], ['pity', 'PITY'],
+    ['cooldowns', 'COOLDOWNS'], ['economy', 'TRANSACTIONS'], ['activity', 'ACTIVITY'], ['summons', 'SUMMON LOG']
+  ];
+  slot.innerHTML = `
+    <div class="panel" style="margin-top:16px; border-color: rgba(76,215,246,.24)">
+      <div class="panel-head">
+        <div class="row">
+          <span class="online-avatar">${esc(initials(p.displayName))}</span>
+          <div>
+            <h3>${esc(p.displayName)} <span class="cell-sub">@${esc(p.username)}</span></h3>
+            <div class="cell-sub">${esc(p.id)}</div>
+          </div>
+        </div>
+        <div class="row">
+          ${p.isBanned ? '<span class="chip red">BANNED</span>' : p.isMuted ? '<span class="chip gold">MUTED</span>' : p.online ? '<span class="chip green">ONLINE</span>' : '<span class="chip">OFFLINE</span>'}
+          <button class="btn btn-ghost btn-sm" data-dossier-close>CLOSE</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="tabs" style="margin-bottom:14px">
+          ${tabs.map(([id, label]) => `<button class="tab ${state.dossierTab === id ? 'active' : ''}" data-dossier-tab="${id}">${label}</button>`).join('')}
+        </div>
+        <div id="dossier-body">${dossierTabHtml(d, state.dossierTab)}</div>
+      </div>
+    </div>`;
+}
+
+function dossierTabHtml(d, tab) {
+  const p = d.player;
+  if (tab === 'account') {
+    const mutedLabel = p.mutedUntil === -1 ? 'PERMANENT' : p.mutedUntil > Date.now() ? new Date(p.mutedUntil).toLocaleString() : 'NOT MUTED';
+    return `
+      <div class="detail-grid">
+        <form class="stack" id="dossier-account-form">
+          <div class="grid grid-2">
+            <label class="field"><span>DISPLAY NAME</span><input class="input" name="displayName" value="${esc(p.displayName)}" maxlength="30"></label>
+            <label class="field"><span>USERNAME</span><input class="input" name="username" value="${esc(p.username)}" pattern="[A-Za-z0-9_]{3,20}"></label>
+            <label class="field"><span>YEN</span><input class="input" name="yen" type="number" min="0" value="${p.yen}"></label>
+            <label class="field"><span>KEN</span><input class="input" name="ken" type="number" min="0" value="${p.ken}"></label>
+            <label class="field"><span>LEVEL</span><input class="input" name="level" type="number" min="1" max="100" value="${p.level}"></label>
+            <label class="field"><span>EXP</span><input class="input" name="exp" type="number" min="0" value="${p.exp}"></label>
+            <label class="field"><span>ROSTER SLOTS</span><input class="input" name="rosterSlots" type="number" min="1" value="${p.rosterSlots}"></label>
+            <label class="field"><span>RESET PASSWORD (OPTIONAL)</span><input class="input" name="password" type="password" placeholder="leave blank to keep"></label>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" type="submit">SAVE ACCOUNT</button>
+            <span class="cell-sub">MUTE: ${esc(mutedLabel)}</span>
+          </div>
+        </form>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h3>Stats</h3></div><div class="panel-body">
+            <div class="kv-grid">
+              <div class="kv"><span>Power</span><strong>${num(d.stats?.power)}</strong></div>
+              <div class="kv"><span>Characters</span><strong>${num(d.stats?.count)}</strong></div>
+              <div class="kv"><span>Sessions</span><strong>${num(p.activeSessions)}</strong></div>
+              <div class="kv"><span>Joined</span><strong>${new Date(p.createdAt).toLocaleDateString()}</strong></div>
+            </div>
+          </div></div>
+          <div class="panel"><div class="panel-head"><h3>Moderation actions</h3></div><div class="panel-body stack">
+            <div class="row">
+              <button class="btn btn-ghost btn-sm" data-dossier-act="mute">${p.isMuted ? 'UNMUTE' : 'MUTE 24H'}</button>
+              <button class="btn btn-ghost btn-sm" data-dossier-act="mute-forever">${p.mutedUntil === -1 ? 'UNMUTE' : 'MUTE FOREVER'}</button>
+              <button class="btn btn-ghost btn-sm" data-dossier-act="kick">FORCE LOGOUT</button>
+            </div>
+            <div class="row">
+              <button class="btn btn-gold btn-sm" data-dossier-act="notify">SEND NOTIFICATION</button>
+              <button class="btn btn-danger btn-sm" data-dossier-act="ban">${p.isBanned ? 'UNBAN' : 'BAN ACCOUNT'}</button>
+              <button class="btn btn-danger btn-sm" data-dossier-act="delete">DELETE PLAYER</button>
+            </div>
+          </div></div>
+        </div>
+      </div>`;
+  }
+
+  if (tab === 'roster') {
+    return `
+      <div class="row-between" style="margin-bottom:12px">
+        <span class="cell-sub">${d.roster.length} character(s)</span>
+        <button class="btn btn-primary btn-sm" data-dossier-act="give-char">${'+ GIVE CHARACTER'}</button>
+      </div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Character</th><th>Rarity</th><th class="num">Lv</th><th class="num">Stars</th><th class="num">Hunger</th><th class="num">Energy</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          ${d.roster.length ? d.roster.map((row) => `
+            <tr>
+              <td><div class="cell-main"><div><strong>${esc(row.character?.name || 'Unknown')}</strong><div class="cell-sub">${esc(row.character?.animeTitle || '')}</div></div></div></td>
+              <td><span class="tag ${esc(row.rarity)}">${esc(row.rarity)}</span></td>
+              <td class="num">${num(row.level)}</td>
+              <td class="num">${num(row.stars)}</td>
+              <td class="num">${num(row.hunger)}</td>
+              <td class="num">${num(row.energy)}</td>
+              <td>${row.busy ? `<span class="chip gold">${esc(String(row.busy.kind).toUpperCase())}</span>` : `<span class="chip ${row.status === 'runaway' ? 'red' : 'green'}">${esc(String(row.status || 'active').toUpperCase())}</span>`}</td>
+              <td>
+                <div class="row" style="gap:5px;justify-content:flex-end">
+                  <button class="btn btn-ghost btn-xs" data-roster-edit="${row.id}">EDIT</button>
+                  <button class="btn btn-danger btn-xs" data-roster-remove="${row.id}">REMOVE</button>
+                </div>
+              </td>
+            </tr>`).join('') : '<tr><td colspan="8"><div class="empty">No characters owned.</div></td></tr>'}
+        </tbody>
+      </table></div>`;
+  }
+
+  if (tab === 'pity') {
+    return `
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Banner</th><th class="num">Pulls</th><th class="num">Legendary pity</th><th class="num">Hard pity</th><th>Guarantee</th><th></th></tr></thead>
+        <tbody>
+          ${d.pity.length ? d.pity.map((row) => `
+            <tr>
+              <td>${esc(row.title || `Banner #${row.banner_id}`)} <span class="cell-sub">${row.active ? 'ACTIVE' : 'INACTIVE'}</span></td>
+              <td class="num">${num(row.pulls)}</td>
+              <td class="num">${num(row.legendary_pity)}</td>
+              <td class="num">${num(row.hard_pity)}</td>
+              <td>${row.guaranteed_featured ? '<span class="chip gold">ARMED</span>' : '<span class="chip">NONE</span>'}</td>
+              <td><button class="btn btn-ghost btn-xs" data-pity-reset="${row.banner_id}">RESET</button></td>
+            </tr>`).join('') : '<tr><td colspan="6"><div class="empty">No pity tracked yet.</div></td></tr>'}
+        </tbody>
+      </table></div>
+      <div class="row" style="margin-top:12px"><button class="btn btn-ghost btn-sm" data-dossier-act="pity-reset-all">RESET ALL PITY</button></div>`;
+  }
+
+  if (tab === 'cooldowns') {
+    const daily = d.daily || {};
+    return `
+      <div class="detail-grid">
+        <div class="panel"><div class="panel-head"><h3>Reset cooldowns</h3></div><div class="panel-body">
+          <div class="row">
+            <button class="btn btn-ghost btn-sm" data-cooldown="daily">DAILY CLAIM</button>
+            <button class="btn btn-ghost btn-sm" data-cooldown="weekly">WEEKLY CLAIM</button>
+            <button class="btn btn-ghost btn-sm" data-cooldown="guess">GUESS</button>
+            <button class="btn btn-ghost btn-sm" data-cooldown="marathon">GAUNTLET</button>
+            <button class="btn btn-ghost btn-sm" data-cooldown="reflex">REFLEX</button>
+            <button class="btn btn-ghost btn-sm" data-cooldown="mp">MULTIPLAYER</button>
+            <button class="btn btn-ghost btn-sm" data-cooldown="pulls">PULL TIERS</button>
+            <button class="btn btn-primary btn-sm" data-cooldown="all">RESET EVERYTHING</button>
+          </div>
+        </div></div>
+        <div class="panel"><div class="panel-head"><h3>Collections & wishlist</h3></div><div class="panel-body">
+          <div class="mini-list">
+            ${d.collections.length ? d.collections.map((c) => `<div class="mini-row"><strong>${esc(c.name)}</strong><span>${esc(c.color || '')}</span></div>`).join('') : '<div class="empty">No collections.</div>'}
+            ${d.wishlist.length ? d.wishlist.map((w) => `<div class="mini-row"><strong>${esc(w.name_full)}</strong><span>${esc(w.rarity)}</span></div>`).join('') : ''}
+          </div>
+        </div></div>
+      </div>`;
+  }
+
+  if (tab === 'economy') {
+    return `
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>When</th><th>Currency</th><th class="num">Amount</th><th>Reason</th></tr></thead>
+        <tbody>
+          ${d.transactions.length ? d.transactions.map((t) => `
+            <tr><td class="cell-sub">${timeAgo(t.created_at)}</td><td>${esc(t.currency)}</td>
+            <td class="num" style="color:${t.amount >= 0 ? 'var(--green)' : 'var(--red)'}">${t.amount >= 0 ? '+' : ''}${num(t.amount)}</td>
+            <td class="cell-sub">${esc(t.reason)}</td></tr>`).join('') : '<tr><td colspan="4"><div class="empty">No transactions.</div></td></tr>'}
+        </tbody>
+      </table></div>`;
+  }
+
+  if (tab === 'activity') {
+    return `<div class="mini-list">${d.activity.length ? d.activity.map((a) => `
+      <div class="mini-row"><div><strong>${esc(a.message)}</strong><div class="cell-sub">${esc(a.kind)}</div></div><span>${timeAgo(a.created_at)}</span></div>`).join('') : '<div class="empty">No activity.</div>'}</div>`;
+  }
+
+  return `<div class="table-wrap"><table class="mod-table">
+    <thead><tr><th>When</th><th>Character</th><th>Rarity</th><th>Source</th><th class="num">Cost</th></tr></thead>
+    <tbody>
+      ${d.summonLog.length ? d.summonLog.map((s) => `
+        <tr><td class="cell-sub">${timeAgo(s.created_at)}</td><td>${esc(s.name_full || `#${s.character_id}`)}</td>
+        <td><span class="tag ${esc(s.rarity)}">${esc(s.rarity)}</span></td><td class="cell-sub">${esc(s.source)}</td><td class="num">${num(s.cost)}</td></tr>`).join('') : '<tr><td colspan="5"><div class="empty">No summons.</div></td></tr>'}
+    </tbody>
+  </table></div>`;
+}
+
+// ===== announcements =====
+async function loadAnnouncements() {
+  const data = await api('/moderation/announcements');
+  state.announcements = { list: data.announcements || [], kinds: data.kinds || [], totalPlayers: data.totalPlayers || 0 };
+  renderAnnouncements();
+}
+
+function renderAnnouncements() {
+  const { list, kinds, totalPlayers } = state.announcements;
+  const editing = state.annEdit;
+  $('#mod-main').innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><h3>${editing ? (editing.id ? 'Edit announcement' : 'New announcement') : 'Published announcements'}</h3>
+        <div class="row">${editing ? '<button class="btn btn-ghost btn-sm" data-ann-cancel>CANCEL</button>' : `<button class="btn btn-primary btn-sm" data-ann-new>${'+ NEW ANNOUNCEMENT'}</button>`}</div>
+      </div>
+      <div class="panel-body">
+        ${editing ? `
+          <div class="detail-grid">
+            <form class="stack" id="ann-form">
+              <label class="field"><span>TITLE</span><input class="input" name="title" maxlength="140" value="${esc(editing.title || '')}" required minlength="3"></label>
+              <div class="row">
+                <label class="field" style="flex:1"><span>KIND</span>
+                  <select class="input" name="kind">${kinds.map((k) => `<option value="${k}" ${editing.kind === k ? 'selected' : ''}>${k.toUpperCase()}</option>`).join('')}</select>
+                </label>
+                <label class="field" style="flex:0 0 auto"><span>PINNED</span>
+                  <select class="input" name="pinned"><option value="0" ${editing.pinned ? '' : 'selected'}>NO</option><option value="1" ${editing.pinned ? 'selected' : ''}>YES</option></select>
+                </label>
+              </div>
+              <label class="field"><span>BODY — MARKDOWN (# headings, **bold**, - lists)</span>
+                <textarea name="body" rows="12" required>${esc(editing.body || '')}</textarea>
+              </label>
+              <div class="row">
+                <button class="btn btn-primary" type="submit">${editing.id ? 'SAVE CHANGES' : 'PUBLISH ANNOUNCEMENT'}</button>
+                <span class="cell-sub">Appears on the in-game Announcements page with a red rail dot.</span>
+              </div>
+            </form>
+            <div class="panel"><div class="panel-head"><h3>Live preview</h3><span class="chip">RENDERED</span></div>
+              <div class="panel-body"><div class="md-preview" id="ann-preview">${renderMarkdown(editing.body || '')}</div></div>
+            </div>
+          </div>` : `
+          <div class="table-wrap"><table class="mod-table">
+            <thead><tr><th>Title</th><th>Kind</th><th>Status</th><th class="num">Reads</th><th>Updated</th><th></th></tr></thead>
+            <tbody>
+              ${list.length ? list.map((a) => `
+                <tr>
+                  <td><div class="cell-main"><div><strong>${esc(a.title)}</strong><div class="cell-sub">${esc(a.author || 'MODERATION')}</div></div></div></td>
+                  <td><span class="chip ${a.kind === 'alert' ? 'red' : a.kind === 'event' ? 'gold' : a.kind === 'info' ? 'purple' : 'cyan'}">${esc(String(a.kind).toUpperCase())}</span></td>
+                  <td>${a.pinned ? '<span class="chip gold">PINNED</span>' : '<span class="chip">LIVE</span>'}${a.edited ? '<span class="chip">EDITED</span>' : ''}</td>
+                  <td class="num">${num(a.reads)} / ${num(totalPlayers)}</td>
+                  <td class="cell-sub">${timeAgo(a.updatedAt)}</td>
+                  <td><div class="row" style="gap:5px;justify-content:flex-end">
+                    <button class="btn btn-ghost btn-xs" data-ann-edit="${a.id}">EDIT</button>
+                    <button class="btn btn-danger btn-xs" data-ann-delete="${a.id}">DELETE</button>
+                  </div></td>
+                </tr>`).join('') : '<tr><td colspan="6"><div class="empty">No announcements yet.</div></td></tr>'}
+            </tbody>
+          </table></div>`}
+      </div>
+    </div>`;
+}
+
+// ===== chat =====
+async function loadChat() {
+  const data = await api('/moderation/chat?limit=120');
+  state.chat.list = data.messages || [];
+  renderChat();
+}
+
+function renderChat() {
+  const list = state.chat.list;
+  $('#mod-main').innerHTML = `
+    <div class="panel">
+      <div class="panel-head"><h3>Broadcast to Global Chat</h3><span class="chip purple">SEEN BY EVERYONE</span></div>
+      <div class="panel-body">
+        <form class="row" id="broadcast-form">
+          <input class="input grow" name="body" placeholder="Official notice — markdown supported (**bold**, # heading)…" maxlength="2000" required>
+          <button class="btn btn-primary" type="submit">BROADCAST</button>
+        </form>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>Message log</h3><span class="chip">${num(list.length)} ROWS</span></div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Author</th><th>Message</th><th>Type</th><th>When</th><th></th></tr></thead>
+        <tbody>
+          ${list.length ? list.map((m) => `
+            <tr ${m.deleted ? 'style="opacity:.5"' : ''}>
+              <td><div class="cell-main"><div><strong>${esc(m.displayName)}</strong><div class="cell-sub">@${esc(m.username)}</div></div></div></td>
+              <td>${m.deleted ? '<em class="muted">deleted</em>' : esc(m.body).slice(0, 220)}</td>
+              <td>${m.isSystem === 2 ? '<span class="chip purple">BROADCAST</span>' : m.isSystem ? '<span class="chip gold">RECEIPT</span>' : m.editedAt ? '<span class="chip">EDITED</span>' : '<span class="chip">NORMAL</span>'}</td>
+              <td class="cell-sub">${timeAgo(m.createdAt)}</td>
+              <td><div class="row" style="gap:5px;justify-content:flex-end">
+                ${m.deleted ? '' : `<button class="btn btn-ghost btn-xs" data-chat-del="${m.id}">SOFT DELETE</button>
+                <button class="btn btn-danger btn-xs" data-chat-purge="${m.id}">PURGE</button>`}
+              </div></td>
+            </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No chat messages.</div></td></tr>'}
+        </tbody>
+      </table></div>
+    </div>`;
+}
+
+// ===== catalog =====
+async function loadCatalog() {
+  const c = state.catalog;
+  if (c.tab === 'media') {
+    const data = await api(`/moderation/media?q=${encodeURIComponent(c.q)}&type=${c.type}&source=${c.source}&page=${c.page}&limit=30`);
+    state.catalog.items = data.items || [];
+    state.catalog.pages = data.pages || 1;
+    state.catalog.total = data.total || 0;
+  } else {
+    const data = await api(`/moderation/characters?q=${encodeURIComponent(c.q)}&rarity=${encodeURIComponent(c.rarity)}&page=${c.page}&limit=30`);
+    state.catalog.items = data.items || [];
+    state.catalog.pages = data.pages || 1;
+    state.catalog.total = data.total || 0;
+  }
+  renderCatalog();
+}
+
+function renderCatalog() {
+  const c = state.catalog;
+  const isMedia = c.tab === 'media';
+  $('#mod-main').innerHTML = `
+    <div class="tabs">
+      <button class="tab ${isMedia ? 'active' : ''}" data-cat-tab="media">ANIME & MANGA</button>
+      <button class="tab ${!isMedia ? 'active' : ''}" data-cat-tab="characters">CHARACTERS</button>
+      <button class="tab" data-act="rebuild-index">REBUILD SEARCH INDEX</button>
+      <button class="tab" data-act="import-media">IMPORT FROM ANILIST</button>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>${isMedia ? 'Media catalogue' : 'Character catalogue'}</h3><span class="chip">${num(c.total)} TOTAL</span></div>
+      <div class="panel-body">
+        <div class="toolbar">
+          <input class="input grow" id="cat-search" placeholder="${isMedia ? 'Search title or AniList media id…' : 'Search character name or id…'}" value="${esc(c.q)}">
+          ${isMedia ? `
+            <select class="input" id="cat-type" style="width:auto">
+              <option value="ALL" ${c.type === 'ALL' ? 'selected' : ''}>ALL TYPES</option>
+              <option value="ANIME" ${c.type === 'ANIME' ? 'selected' : ''}>ANIME</option>
+              <option value="MANGA" ${c.type === 'MANGA' ? 'selected' : ''}>MANGA</option>
+            </select>
+            <select class="input" id="cat-source" style="width:auto">
+              <option value="ALL" ${c.source === 'ALL' ? 'selected' : ''}>ALL SOURCES</option>
+              <option value="anilist" ${c.source === 'anilist' ? 'selected' : ''}>ANILIST</option>
+              <option value="dataset" ${c.source === 'dataset' ? 'selected' : ''}>DATASET</option>
+            </select>` : `
+            <select class="input" id="cat-rarity" style="width:auto">
+              <option value="">ALL RARITIES</option>
+              ${['Common', 'Rare', 'Epic', 'Legendary'].map((r) => `<option value="${r}" ${c.rarity === r ? 'selected' : ''}>${r.toUpperCase()}</option>`).join('')}
+            </select>`}
+        </div>
+      </div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead>${isMedia
+          ? '<tr><th>Title</th><th>Type</th><th>Format</th><th class="num">Year</th><th class="num">Chars</th><th>Source</th><th></th></tr>'
+          : '<tr><th>Character</th><th>Rarity</th><th>Source title</th><th class="num">Owned</th><th class="num">Favs</th><th></th></tr>'}</thead>
+        <tbody>
+          ${c.items.length ? (isMedia ? c.items.map((m) => `
+            <tr>
+              <td><div class="cell-main"><div><strong>${esc(m.title)}</strong><div class="cell-sub">#${num(m.id)} · ${esc(m.romaji || '')}</div></div></div></td>
+              <td>${m.mediaType === 'MANGA' ? '<span class="chip purple">MANGA</span>' : '<span class="chip cyan">ANIME</span>'}</td>
+              <td class="cell-sub">${esc(m.format || '—')}</td>
+              <td class="num">${m.seasonYear || '—'}</td>
+              <td class="num">${num(m.charCount || 0)}</td>
+              <td><span class="chip ${m.source === 'anilist' ? 'cyan' : ''}">${esc(String(m.source || 'dataset').toUpperCase())}</span></td>
+              <td><button class="btn btn-danger btn-xs" data-media-del="${m.id}">REMOVE</button></td>
+            </tr>`).join('') : c.items.map((ch) => `
+            <tr>
+              <td><div class="cell-main"><div><strong>${esc(ch.name)}</strong><div class="cell-sub">#${num(ch.id)}</div></div></div></td>
+              <td><span class="tag ${esc(ch.rarity)}">${esc(ch.rarity)}</span></td>
+              <td class="cell-sub">${esc(ch.animeTitle || '—')}</td>
+              <td class="num">${num(ch.ownedCount)}</td>
+              <td class="num">${num(ch.favourites)}</td>
+              <td><div class="row" style="gap:5px;justify-content:flex-end">
+                <button class="btn btn-ghost btn-xs" data-char-edit="${ch.id}">RARITY</button>
+                <button class="btn btn-danger btn-xs" data-char-del="${ch.id}">DELETE</button>
+              </div></td>
+            </tr>`).join(''))
+          : `<tr><td colspan="7"><div class="empty">Nothing matches that filter.</div></td></tr>`}
+        </tbody>
+      </table></div>
+      <div class="pager">
+        <span>PAGE ${num(c.page)} / ${num(c.pages)}</span>
+        <div class="row">
+          <button class="btn btn-ghost btn-sm" id="cat-prev" ${c.page <= 1 ? 'disabled' : ''}>PREV</button>
+          <button class="btn btn-ghost btn-sm" id="cat-next" ${c.page >= c.pages ? 'disabled' : ''}>NEXT</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ===== economy / banners =====
+async function loadEconomy() {
+  const data = await api('/moderation/economy');
+  state.economy = data;
+  renderEconomy();
+}
+
+function renderEconomy() {
+  const e = state.economy;
+  if (!e) return;
+  $('#mod-main').innerHTML = `
+    <div class="row">
+      <button class="btn btn-ghost btn-sm" data-act="rotate-banners">ROTATE BANNERS NOW</button>
+      <button class="btn btn-primary btn-sm" data-act="new-banner">CREATE CUSTOM BANNER</button>
+      <button class="btn btn-gold btn-sm" data-act="new-auction">SPAWN AUCTION</button>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>Summon banners</h3><span class="chip cyan">${e.banners.length} RECORDS</span></div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Banner</th><th>Kind</th><th>Status</th><th class="num">Featured</th><th>Ends</th></tr></thead>
+        <tbody>
+          ${e.banners.length ? e.banners.map((b) => `
+            <tr>
+              <td><strong>${esc(b.title)}</strong><div class="cell-sub">${esc(b.subtitle || '')}</div></td>
+              <td><span class="chip ${b.kind === 'ken' ? 'gold' : 'cyan'}">${esc(String(b.kind).toUpperCase())}</span></td>
+              <td>${b.active && new Date(b.ends_at) > new Date() ? '<span class="chip green">ACTIVE</span>' : '<span class="chip">INACTIVE</span>'}</td>
+              <td class="num">${(b.featured || []).map((f) => esc(f.name)).join(', ') || '—'}</td>
+              <td class="cell-sub">${new Date(b.ends_at).toLocaleDateString()}</td>
+            </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No banners.</div></td></tr>'}
+        </tbody>
+      </table></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>Auctions</h3><span class="chip gold">${e.auctions.length}</span></div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Character</th><th>Slot</th><th class="num">Current bid</th><th>Bidder</th><th>Status</th><th>Ends</th><th></th></tr></thead>
+        <tbody>
+          ${e.auctions.length ? e.auctions.map((a) => `
+            <tr>
+              <td><strong>${esc(a.name_full || `#${a.character_id}`)}</strong></td>
+              <td class="cell-sub">${a.slot || '—'}</td>
+              <td class="num">${currency(a.current_bid)}</td>
+              <td class="cell-sub">${esc(a.bidder_username || '—')}</td>
+              <td>${a.status === 'active' ? '<span class="chip green">ACTIVE</span>' : `<span class="chip">${esc(a.status)}</span>`}</td>
+              <td class="cell-sub">${new Date(a.ends_at).toLocaleString()}</td>
+              <td><div class="row" style="gap:5px;justify-content:flex-end">
+                ${a.status === 'active' ? `<button class="btn btn-ghost btn-xs" data-auction-settle="${a.id}">SETTLE</button>
+                <button class="btn btn-danger btn-xs" data-auction-cancel="${a.id}">CANCEL</button>` : ''}
+              </div></td>
+            </tr>`).join('') : '<tr><td colspan="7"><div class="empty">No auctions.</div></td></tr>'}
+        </tbody>
+      </table></div>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Market listings</h3><span class="chip">${e.listings.length}</span></div>
+        <div class="table-wrap"><table class="mod-table">
+          <thead><tr><th>Character</th><th>Seller</th><th class="num">Ask</th><th></th></tr></thead>
+          <tbody>
+            ${e.listings.length ? e.listings.map((l) => `
+              <tr><td><strong>${esc(l.name_full || `#${l.character_id}`)}</strong></td>
+              <td class="cell-sub">${esc(l.seller_username || '—')}</td>
+              <td class="num">${l.currency === 'ken' ? currency(l.ask, 'ken') : currency(l.ask)}</td>
+              <td><button class="btn btn-danger btn-xs" data-listing-cancel="${l.id}" style="float:right">CANCEL</button></td></tr>`).join('') : '<tr><td colspan="4"><div class="empty">No listings.</div></td></tr>'}
+          </tbody>
+        </table></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Guess lobbies</h3><span class="chip">${e.lobbies.length}</span></div>
+        <div class="table-wrap"><table class="mod-table">
+          <thead><tr><th>Code</th><th>Mode</th><th class="num">Players</th><th class="num">Pot</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            ${e.lobbies.length ? e.lobbies.map((l) => `
+              <tr><td class="mono">${esc(l.code)}</td><td class="cell-sub">${esc(l.mode || '')}</td>
+              <td class="num">${num(l.player_count || l.players || 0)}</td><td class="num">${currency(l.pot || 0)}</td>
+              <td><span class="chip ${l.status === 'active' ? 'cyan' : ''}">${esc(l.status)}</span></td>
+              <td><button class="btn btn-danger btn-xs" data-lobby-close="${esc(l.code)}" style="float:right">CLOSE</button></td></tr>`).join('') : '<tr><td colspan="6"><div class="empty">No lobbies.</div></td></tr>'}
+          </tbody>
+        </table></div>
+      </div>
+    </div>`;
+}
+
+// ===== database =====
+async function loadDb() {
+  const data = await api('/moderation/db');
+  state.db = data;
+  renderDb();
+}
+
+function renderDb() {
+  const d = state.db;
+  $('#mod-main').innerHTML = `
+    <div class="grid grid-4">
+      <div class="metric"><div class="metric-label"><span>Database</span><span>SIZE</span></div><div class="metric-value">${bytes(d.sizeBytes)}</div><div class="metric-sub">${esc(d.path.split(/[\\/]/).slice(-2).join('/'))}</div></div>
+      <div class="metric"><div class="metric-label"><span>Write-ahead log</span><span>WAL</span></div><div class="metric-value">${bytes(d.walBytes)}</div><div class="metric-sub">SHM ${bytes(d.shmBytes)}</div></div>
+      <div class="metric ${d.seedAvailable ? 'is-good' : 'is-bad'}"><div class="metric-label"><span>Seed snapshot</span><span>SEED</span></div><div class="metric-value">${d.seedAvailable ? bytes(d.seedBytes) : 'MISSING'}</div><div class="metric-sub">${d.seedAvailable ? 'FIRST-BOOT HYDRATION READY' : 'NO SEED.DB.GZ'}</div></div>
+      <div class="metric"><div class="metric-label"><span>Tables</span><span>SCHEMA</span></div><div class="metric-value">${num(d.tables.length)}</div><div class="metric-sub">${num(d.backups.length)} BACKUPS ON DISK</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>Maintenance</h3><span class="chip gold">DESTRUCTIVE OPS TAKE A BACKUP FIRST</span></div>
+      <div class="panel-body stack">
+        <div class="row">
+          <button class="btn btn-ghost btn-sm" data-act="checkpoint">CHECKPOINT WAL & VACUUM</button>
+          <button class="btn btn-ghost btn-sm" data-act="backup">CREATE BACKUP NOW</button>
+          <a class="btn btn-primary btn-sm" href="/api/moderation/db/download?token=${encodeURIComponent(state.token)}" id="db-download">DOWNLOAD LIVE .DB</a>
+        </div>
+        <div class="row" style="align-items:flex-end">
+          <label class="field" style="flex:1"><span>RESTORE FROM AN UPLOADED .DB FILE</span>
+            <input class="input" type="file" id="db-restore-file" accept=".db,application/octet-stream">
+          </label>
+          <button class="btn btn-gold btn-sm" data-act="restore">RESTORE UPLOAD</button>
+        </div>
+        <div class="row" style="align-items:flex-end">
+          <label class="field" style="flex:1"><span>WIPE SCOPE</span>
+            <select class="input" id="db-wipe-scope">
+              <option value="chat">CHAT — all messages and reads</option>
+              <option value="logs">LOGS — activity, transactions, notifications, summon log</option>
+              <option value="players">PLAYERS — every account, roster and progression</option>
+              <option value="seed">FULL RESET — restore the clean seed.db.gz catalogue</option>
+            </select>
+          </label>
+          <button class="btn btn-danger btn-sm" data-act="wipe">RUN WIPE</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Tables</h3><span class="chip">${d.tables.length}</span></div>
+        <div class="panel-body tight table-wrap" style="max-height:420px;overflow-y:auto">
+          <table class="mod-table">
+            <thead><tr><th>Table</th><th class="num">Rows</th></tr></thead>
+            <tbody>${d.tables.map((t) => `<tr><td class="mono">${esc(t.name)}</td><td class="num">${num(t.rows)}</td></tr>`).join('')}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Backups</h3><span class="chip">${d.backups.length}</span></div>
+        <div class="panel-body tight table-wrap" style="max-height:420px;overflow-y:auto">
+          <table class="mod-table">
+            <thead><tr><th>File</th><th class="num">Size</th><th>Created</th></tr></thead>
+            <tbody>${d.backups.length ? d.backups.map((b) => `<tr><td class="mono" style="font-size:10px">${esc(b.name)}</td><td class="num">${bytes(b.sizeBytes)}</td><td class="cell-sub">${timeAgo(b.mtime)}</td></tr>`).join('') : '<tr><td colspan="3"><div class="empty">No backups yet.</div></td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ===== server settings =====
+async function loadSettings() {
+  const data = await api('/moderation/settings');
+  state.settings = data;
+  const version = await api('/version').catch(() => null);
+  renderSettings(data, version);
+}
+
+function renderSettings(s, version) {
+  $('#mod-main').innerHTML = `
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Server switches</h3></div>
+        <div class="panel-body stack">
+          <div class="row-between">
+            <div><strong>Maintenance mode</strong><div class="cell-sub">Blocks every player API call with your notice. Moderation stays open.</div></div>
+            <select class="input" id="set-maintenance" style="width:auto"><option value="0" ${s.maintenanceMode ? '' : 'selected'}>OFF</option><option value="1" ${s.maintenanceMode ? 'selected' : ''}>ON</option></select>
+          </div>
+          <label class="field"><span>MAINTENANCE NOTICE</span><input class="input" id="set-maintenance-msg" value="${esc(s.maintenanceMessage)}" maxlength="300"></label>
+          <div class="divider" style="height:1px;background:var(--line)"></div>
+          <div class="row-between">
+            <div><strong>Registrations</strong><div class="cell-sub">Close sign-ups while the server is invite-only.</div></div>
+            <select class="input" id="set-reg" style="width:auto"><option value="1" ${s.registrationsOpen ? 'selected' : ''}>OPEN</option><option value="0" ${s.registrationsOpen ? '' : 'selected'}>CLOSED</option></select>
+          </div>
+          <button class="btn btn-primary" data-act="save-settings">SAVE SWITCHES</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Client update channel</h3><span class="chip cyan">${version ? esc(version.build) : '—'}</span></div>
+        <div class="panel-body stack">
+          <label class="field"><span>MINIMUM WINDOWS SHELL</span><input class="input" id="set-min-pc" value="${esc(s.shellMinPc)}" placeholder="1.0.0"></label>
+          <label class="field"><span>MINIMUM ANDROID SHELL</span><input class="input" id="set-min-android" value="${esc(s.shellMinAndroid)}" placeholder="1.0.0"></label>
+          <label class="field"><span>UPDATE NOTES</span><textarea class="input" id="set-notes" rows="3" maxlength="500">${esc(s.shellNotes)}</textarea></label>
+          <div class="row-between">
+            <div><strong>Critical update</strong><div class="cell-sub">Forces a blocking restart prompt on old shells.</div></div>
+            <select class="input" id="set-critical" style="width:auto"><option value="0" ${s.shellCritical ? '' : 'selected'}>NO</option><option value="1" ${s.shellCritical ? 'selected' : ''}>YES</option></select>
+          </div>
+          <button class="btn btn-primary" data-act="save-settings">SAVE UPDATE CHANNEL</button>
+          <div class="cell-sub">Clients poll <span class="mono">/api/version</span> every 5 minutes and on focus; they show an UPDATE READY chip when the build stamp changes.</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ===== logs =====
+async function loadLogs() {
+  const [logs, events] = await Promise.all([
+    api('/moderation/logs?limit=150'),
+    api('/moderation/events?limit=150')
+  ]);
+  state.logs = { logs: logs.logs || [], events: events.events || [] };
+  renderLogs();
+}
+
+function renderLogs() {
+  const { logs, events } = state.logs;
+  $('#mod-main').innerHTML = `
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Server console</h3><span class="chip ${logs.some((l) => l.level === 'error') ? 'red' : 'green'}">${logs.filter((l) => l.level === 'error').length} ERRORS</span></div>
+        <div class="panel-body tight table-wrap" style="max-height:70vh;overflow-y:auto">
+          <table class="mod-table">
+            <thead><tr><th>Level</th><th>Message</th><th>When</th></tr></thead>
+            <tbody>${logs.length ? logs.map((l) => `
+              <tr><td><span class="chip ${l.level === 'error' ? 'red' : l.level === 'warn' ? 'gold' : ''}">${esc(String(l.level).toUpperCase())}</span></td>
+              <td style="font-family:var(--mono);font-size:11px;overflow-wrap:anywhere">${esc(l.message).slice(0, 400)}</td>
+              <td class="cell-sub">${timeAgo(l.ts)}</td></tr>`).join('') : '<tr><td colspan="3"><div class="empty">No console output yet.</div></td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Player & system events</h3><span class="chip">${events.length}</span></div>
+        <div class="panel-body tight"><div class="feed" style="max-height:70vh">${events.length ? events.map(eventRow).join('') : '<div class="empty">No events recorded.</div>'}</div></div>
+      </div>
+    </div>`;
+}
+
+// ===== actions =====
+async function run(label, fn) {
+  try {
+    const result = await fn();
+    toast(label, 'success');
+    return result;
+  } catch (error) {
+    toast(error.message, 'error');
+    throw error;
+  }
+}
+
+function refresh() { loadSection(state.section); }
+
+async function handleAction(action, button) {
+  const d = state.dossier;
+  const userId = d?.player?.id;
+
+  switch (action) {
+    case 'rotate-banners':
+      await run('Banners rotated.', () => api('/moderation/banners/rotate', { method: 'POST', body: {} }));
+      return refresh();
+
+    case 'rebuild-index':
+      if (!await confirmBox('Rebuild the FTS5 search index and the summon pools from the current catalogue?', { title: 'Rebuild index' })) return;
+      await run('Search index and pools rebuilt.', () => api('/moderation/catalog/rebuild', { method: 'POST', body: {} }));
+      return;
+
+    case 'import-media': {
+      openModal(`
+        <p class="eyebrow">ANILIST SYNC</p>
+        <h3>Import a title</h3>
+        <p>Paste an AniList media ID. No rate limit from here.</p>
+        <form class="modal-form" id="import-form">
+          <label class="field"><span>ANILIST MEDIA ID</span><input class="input" name="mediaId" type="number" min="1" required placeholder="e.g. 30002"></label>
+          <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-primary" type="submit">IMPORT</button></div>
+        </form>`);
+      $('#import-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const mediaId = Number(new FormData(event.target).get('mediaId'));
+        closeModal();
+        toast('Import started…');
+        try {
+          const result = await api('/moderation/import', { method: 'POST', body: { mediaId } });
+          toast(`Imported ${result.title}: ${result.characters} characters.`, 'success');
+          loadCatalog();
+        } catch (error) { toast(error.message, 'error'); }
+      });
+      return;
+    }
+
+    case 'checkpoint':
+      await run('WAL checkpointed and database vacuumed.', () => api('/moderation/db/checkpoint', { method: 'POST', body: {} }));
+      return loadDb();
+
+    case 'backup':
+      await run('Backup created.', () => api('/moderation/db/backup', { method: 'POST', body: {} }));
+      return loadDb();
+
+    case 'restore': {
+      const input = $('#db-restore-file');
+      const file = input?.files?.[0];
+      if (!file) { toast('Choose a .db file first.', 'error'); return; }
+      if (!await confirmBox(`Replace the ENTIRE live database with "${file.name}"?`, { title: 'Restore database', detail: 'A safety backup is taken automatically first.', danger: true, confirmLabel: 'RESTORE' })) return;
+      const buffer = await file.arrayBuffer();
+      await run('Database restored.', () => api('/moderation/db/restore', { method: 'POST', raw: true, body: buffer }));
+      return loadDb();
+    }
+
+    case 'wipe': {
+      const scope = $('#db-wipe-scope')?.value || 'chat';
+      const label = { chat: 'all chat history', logs: 'activity, transactions and notifications', players: 'EVERY player account and all progression', seed: 'the ENTIRE database back to the clean seed snapshot' }[scope];
+      if (!await confirmBox(`This permanently wipes ${label}.`, { title: 'Run wipe', detail: 'A safety backup is taken automatically first.', danger: true, confirmLabel: 'WIPE' })) return;
+      await run('Wipe complete.', () => api('/moderation/db/wipe', { method: 'POST', body: { scope } }));
+      return loadDb();
+    }
+
+    case 'save-settings': {
+      const payload = {
+        maintenanceMode: $('#set-maintenance').value === '1',
+        maintenanceMessage: $('#set-maintenance-msg').value,
+        registrationsOpen: $('#set-reg').value === '1',
+        shellMinPc: $('#set-min-pc').value,
+        shellMinAndroid: $('#set-min-android').value,
+        shellNotes: $('#set-notes').value,
+        shellCritical: $('#set-critical').value === '1'
+      };
+      await run('Server settings saved.', () => api('/moderation/settings', { method: 'PATCH', body: payload }));
+      return;
+    }
+
+    case 'new-banner': {
+      openModal(`
+        <p class="eyebrow">SUMMON PROTOCOL</p><h3>Create custom banner</h3>
+        <form class="modal-form" id="banner-form">
+          <label class="field"><span>KIND</span><select class="input" name="kind"><option value="ken">KEN</option><option value="yen">YEN</option></select></label>
+          <label class="field"><span>FEATURED CHARACTER ID</span><input class="input" name="characterId" type="number" min="1" required placeholder="character id"></label>
+          <label class="field"><span>TITLE</span><input class="input" name="title" maxlength="80" placeholder="Radiant Summon // Frieren"></label>
+          <label class="field"><span>DAYS</span><input class="input" name="days" type="number" min="1" max="90" value="14"></label>
+          <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-primary" type="submit">CREATE</button></div>
+        </form>`);
+      $('#banner-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = new FormData(event.target);
+        closeModal();
+        try {
+          await run('Banner created.', () => api('/moderation/banners', { method: 'POST', body: {
+            kind: form.get('kind'), characterId: Number(form.get('characterId')),
+            title: form.get('title'), days: Number(form.get('days'))
+          } }));
+          loadEconomy();
+        } catch (_) {}
+      });
+      return;
+    }
+
+    case 'new-auction': {
+      openModal(`
+        <p class="eyebrow">AUCTION HOUSE</p><h3>Spawn auction</h3>
+        <form class="modal-form" id="auction-form">
+          <label class="field"><span>CHARACTER ID</span><input class="input" name="characterId" type="number" min="1" required></label>
+          <label class="field"><span>SLOT (1-3)</span><input class="input" name="slot" type="number" min="1" max="3" value="1"></label>
+          <label class="field"><span>STARTING BID (YEN)</span><input class="input" name="startingBid" type="number" min="0" value="2500"></label>
+          <label class="field"><span>HOURS</span><input class="input" name="hours" type="number" min="1" max="168" value="24"></label>
+          <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-gold" type="submit">SPAWN</button></div>
+        </form>`);
+      $('#auction-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = new FormData(event.target);
+        closeModal();
+        try {
+          await run('Auction spawned.', () => api('/moderation/auctions', { method: 'POST', body: {
+            characterId: Number(form.get('characterId')), slot: Number(form.get('slot')),
+            startingBid: Number(form.get('startingBid')), hours: Number(form.get('hours'))
+          } }));
+          loadEconomy();
+        } catch (_) {}
+      });
+      return;
+    }
+
+    default:
+      void userId;
+  }
+}
+
+// ===== events =====
+function bind() {
+  $('#mod-login-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const submit = $('#mod-login-submit');
+    submit.disabled = true;
+    submit.textContent = 'CHECKING…';
+    try {
+      await unlock($('#mod-password').value);
+      $('#mod-password').value = '';
+    } catch (error) {
+      $('#mod-login-error').textContent = error.message;
+    } finally {
+      submit.disabled = false;
+      submit.innerHTML = '<svg class="icon"><use href="#icon-lock"></use></svg> UNLOCK CONSOLE';
+    }
+  });
+
+  $('#mod-nav').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-section]');
+    if (btn) goto(btn.dataset.section);
+  });
+
+  $('#mod-refresh').addEventListener('click', refresh);
+
+  $('#mod-logout').addEventListener('click', async () => {
+    try { await api('/moderation/logout', { method: 'POST', body: { token: state.token } }); } catch (_) {}
+    lockConsole();
+  });
+
+  $('#modal-root').addEventListener('click', (event) => {
+    if (event.target.closest('[data-close]')) closeModal();
+  });
+
+  $('#mod-main').addEventListener('click', async (event) => {
+    const target = event.target;
+    const gotoBtn = target.closest('[data-goto]');
+    if (gotoBtn) return goto(gotoBtn.dataset.goto);
+
+    const act = target.closest('[data-act]');
+    if (act) return handleAction(act.dataset.act, act);
+
+    // players table
+    const playerRow = target.closest('[data-player]');
+    if (playerRow && !target.closest('button')) return loadDossier(playerRow.dataset.player);
+    const kickOnline = target.closest('[data-kick-online]');
+    if (kickOnline) {
+      if (await confirmBox('Revoke every session for this player?', { title: 'Force logout', danger: true })) {
+        await run('Player kicked.', () => api(`/moderation/players/${kickOnline.dataset.kickOnline}/kick`, { method: 'POST', body: {} }));
+        refresh();
+      }
+      return;
+    }
+    if (target.closest('[data-dossier-close]')) { state.dossier = null; $('#dossier-slot').innerHTML = ''; return; }
+    const tab = target.closest('[data-dossier-tab]');
+    if (tab) { state.dossierTab = tab.dataset.dossierTab; return renderDossier(); }
+
+    const plPrev = target.closest('#pl-prev');
+    if (plPrev) { state.players.page -= 1; return loadPlayers(); }
+    const plNext = target.closest('#pl-next');
+    if (plNext) { state.players.page += 1; return loadPlayers(); }
+    const catPrev = target.closest('#cat-prev');
+    if (catPrev) { state.catalog.page -= 1; return loadCatalog(); }
+    const catNext = target.closest('#cat-next');
+    if (catNext) { state.catalog.page += 1; return loadCatalog(); }
+    const catTab = target.closest('[data-cat-tab]');
+    if (catTab) { state.catalog.tab = catTab.dataset.catTab; state.catalog.page = 1; state.catalog.q = ''; return loadCatalog(); }
+
+    // dossier-specific actions (ban/mute/kick/notify/delete/give/pity)
+    const dossierAct = target.closest('[data-dossier-act]');
+    if (dossierAct && state.dossier) return dossierAction(dossierAct.dataset.dossierAct);
+    const cooldown = target.closest('[data-cooldown]');
+    if (cooldown) return dossierAction('cooldown', cooldown.dataset.cooldown);
+    const rosterEdit = target.closest('[data-roster-edit]');
+    if (rosterEdit) return editRosterRow(Number(rosterEdit.dataset.rosterEdit));
+    const rosterRemove = target.closest('[data-roster-remove]');
+    if (rosterRemove) return removeRosterRow(Number(rosterRemove.dataset.rosterRemove));
+    const pityReset = target.closest('[data-pity-reset]');
+    if (pityReset) return dossierAction('pity-one', pityReset.dataset.pityReset);
+
+    // announcements
+    if (target.closest('[data-ann-new]')) { state.annEdit = { title: '', body: '', kind: 'update', pinned: 0 }; return renderAnnouncements(); }
+    if (target.closest('[data-ann-cancel]')) { state.annEdit = null; return renderAnnouncements(); }
+    const annEdit = target.closest('[data-ann-edit]');
+    if (annEdit) {
+      const found = state.announcements.list.find((a) => a.id === Number(annEdit.dataset.annEdit));
+      if (found) { state.annEdit = { ...found }; return renderAnnouncements(); }
+    }
+    const annDelete = target.closest('[data-ann-delete]');
+    if (annDelete) {
+      const id = Number(annDelete.dataset.annDelete);
+      if (await confirmBox('Delete this announcement? Players who have not read it lose it.', { title: 'Delete announcement', danger: true })) {
+        await run('Announcement deleted.', () => api(`/moderation/announcements/${id}`, { method: 'DELETE' }));
+        return loadAnnouncements();
+      }
+    }
+
+    // chat
+    const chatDel = target.closest('[data-chat-del]');
+    if (chatDel) {
+      if (await confirmBox('Replace this message with a tombstone?', { title: 'Soft delete' })) {
+        await run('Message hidden.', () => api(`/moderation/chat/${chatDel.dataset.chatDel}`, { method: 'DELETE' }));
+        return loadChat();
+      }
+    }
+    const chatPurge = target.closest('[data-chat-purge]');
+    if (chatPurge) {
+      if (await confirmBox('Permanently remove this message from the database?', { title: 'Purge message', danger: true })) {
+        await run('Message purged.', () => api(`/moderation/chat/${chatPurge.dataset.chatPurge}?hard=1`, { method: 'DELETE' }));
+        return loadChat();
+      }
+    }
+
+    // catalog
+    const mediaDel = target.closest('[data-media-del]');
+    if (mediaDel) {
+      const id = mediaDel.dataset.mediaDel;
+      if (await confirmBox('Remove this title from the archive? Its characters are removed unless they also appear elsewhere.', { title: 'Remove media', danger: true })) {
+        await run('Title removed.', () => api(`/moderation/media/${id}`, { method: 'DELETE' }));
+        return loadCatalog();
+      }
+    }
+    const charDel = target.closest('[data-char-del]');
+    if (charDel) {
+      if (await confirmBox('Delete this character? Every roster copy disappears too.', { title: 'Delete character', danger: true })) {
+        await run('Character deleted.', () => api(`/moderation/characters/${charDel.dataset.charDel}`, { method: 'DELETE' }));
+        return loadCatalog();
+      }
+    }
+    const charEdit = target.closest('[data-char-edit]');
+    if (charEdit) return editCharacter(Number(charEdit.dataset.charEdit));
+
+    // economy
+    const auctionSettle = target.closest('[data-auction-settle]');
+    if (auctionSettle) {
+      if (await confirmBox('Settle this auction right now? The highest bidder pays immediately.', { title: 'Settle auction' })) {
+        await run('Auction settled.', () => api(`/moderation/auctions/${auctionSettle.dataset.auctionSettle}/settle`, { method: 'POST', body: {} }));
+        return loadEconomy();
+      }
+    }
+    const auctionCancel = target.closest('[data-auction-cancel]');
+    if (auctionCancel) {
+      if (await confirmBox('Cancel this auction and refund the highest bidder?', { title: 'Cancel auction', danger: true })) {
+        await run('Auction cancelled and refunded.', () => api(`/moderation/auctions/${auctionCancel.dataset.auctionCancel}/cancel`, { method: 'POST', body: {} }));
+        return loadEconomy();
+      }
+    }
+    const listingCancel = target.closest('[data-listing-cancel]');
+    if (listingCancel) {
+      if (await confirmBox('Cancel this listing and return the character to its owner?', { title: 'Cancel listing', danger: true })) {
+        await run('Listing cancelled.', () => api(`/moderation/market/listings/${listingCancel.dataset.listingCancel}`, { method: 'DELETE' }));
+        return loadEconomy();
+      }
+    }
+    const lobbyClose = target.closest('[data-lobby-close]');
+    if (lobbyClose) {
+      if (await confirmBox('Close this lobby and refund every stake?', { title: 'Close lobby', danger: true })) {
+        await run('Lobby closed.', () => api(`/moderation/lobbies/${lobbyClose.dataset.lobbyClose}`, { method: 'DELETE' }));
+        return loadEconomy();
+      }
+    }
+  });
+
+  // search inputs
+  $('#mod-main').addEventListener('input', debounce((event) => {
+    if (event.target.id === 'pl-search') { state.players.q = event.target.value; state.players.page = 1; loadPlayers(); }
+    if (event.target.id === 'cat-search') { state.catalog.q = event.target.value; state.catalog.page = 1; loadCatalog(); }
+    if (event.target.id === 'ann-body' || event.target.name === 'body') {
+      const preview = $('#ann-preview');
+      if (preview) preview.innerHTML = renderMarkdown(event.target.value);
+      if (state.annEdit) state.annEdit.body = event.target.value;
+    }
+  }, 320));
+
+  $('#mod-main').addEventListener('change', (event) => {
+    if (event.target.id === 'pl-sort') { state.players.sort = event.target.value; state.players.page = 1; loadPlayers(); }
+    if (event.target.id === 'cat-type') { state.catalog.type = event.target.value; state.catalog.page = 1; loadCatalog(); }
+    if (event.target.id === 'cat-source') { state.catalog.source = event.target.value; state.catalog.page = 1; loadCatalog(); }
+    if (event.target.id === 'cat-rarity') { state.catalog.rarity = event.target.value; state.catalog.page = 1; loadCatalog(); }
+    if (event.target.name === 'body' && state.annEdit) state.annEdit.body = event.target.value;
+    if (event.target.name === 'title' && state.annEdit) state.annEdit.title = event.target.value;
+  });
+
+  $('#mod-main').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (event.target.id === 'ann-form') {
+      const form = new FormData(event.target);
+      const payload = {
+        title: form.get('title'), body: form.get('body'),
+        kind: form.get('kind'), pinned: form.get('pinned') === '1'
+      };
+      try {
+        if (state.annEdit?.id) await run('Announcement updated.', () => api(`/moderation/announcements/${state.annEdit.id}`, { method: 'PATCH', body: payload }));
+        else await run('Announcement published.', () => api('/moderation/announcements', { method: 'POST', body: payload }));
+        state.annEdit = null;
+        loadAnnouncements();
+      } catch (_) {}
+      return;
+    }
+    if (event.target.id === 'broadcast-form') {
+      const body = new FormData(event.target).get('body');
+      try {
+        await run('Broadcast sent.', () => api('/moderation/chat/broadcast', { method: 'POST', body: { body } }));
+        loadChat();
+      } catch (_) {}
+      return;
+    }
+    if (event.target.id === 'dossier-account-form') {
+      const form = new FormData(event.target);
+      const payload = {
+        displayName: form.get('displayName'),
+        username: form.get('username'),
+        yen: Number(form.get('yen')),
+        ken: Number(form.get('ken')),
+        level: Number(form.get('level')),
+        exp: Number(form.get('exp')),
+        rosterSlots: Number(form.get('rosterSlots'))
+      };
+      const password = String(form.get('password') || '');
+      if (password) payload.password = password;
+      try {
+        state.dossier = await run('Account saved.', () => api(`/moderation/players/${state.dossier.player.id}`, { method: 'PATCH', body: payload }));
+        renderDossier();
+        loadPlayers();
+      } catch (_) {}
+      return;
+    }
+  });
+}
+
+async function dossierAction(kind, arg) {
+  const d = state.dossier;
+  if (!d) return;
+  const id = d.player.id;
+  try {
+    if (kind === 'kick') {
+      if (!await confirmBox('Revoke every session for this player? They are signed out immediately.', { title: 'Force logout', danger: true })) return;
+      await run('Sessions revoked.', () => api(`/moderation/players/${id}/kick`, { method: 'POST', body: {} }));
+      return loadDossier(id, true);
+    }
+    if (kind === 'notify') {
+      openModal(`
+        <p class="eyebrow">DIRECT MESSAGE</p><h3>Send notification</h3>
+        <form class="modal-form" id="notify-form">
+          <label class="field"><span>MESSAGE</span><input class="input" name="message" maxlength="240" required></label>
+          <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-primary" type="submit">SEND</button></div>
+        </form>`);
+      $('#notify-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const message = new FormData(event.target).get('message');
+        closeModal();
+        await run('Notification sent.', () => api(`/moderation/players/${id}/notify`, { method: 'POST', body: { message } }));
+      });
+      return;
+    }
+    if (kind === 'ban') {
+      const banned = d.player.isBanned;
+      if (banned) {
+        if (!await confirmBox('Lift this ban and let the player back in?', { title: 'Unban' })) return;
+        await run('Player unbanned.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { isBanned: false } }));
+      } else {
+        openModal(`
+          <p class="eyebrow">ACCOUNT SUSPENSION</p><h3>Ban this player</h3>
+          <form class="modal-form" id="ban-form">
+            <label class="field"><span>REASON (SHOWN TO THE PLAYER)</span><input class="input" name="reason" maxlength="240" required placeholder="Cheating / abuse"></label>
+            <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-danger" type="submit">BAN</button></div>
+          </form>`);
+        $('#ban-form').addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const reason = new FormData(event.target).get('reason');
+          closeModal();
+          await run('Player banned and kicked.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { isBanned: true, banReason: reason } }));
+          loadDossier(id, true);
+          loadPlayers();
+        });
+      }
+      return;
+    }
+    if (kind === 'mute') {
+      const until = d.player.mutedUntil > 0 || d.player.mutedUntil === -1 ? 0 : Date.now() + 24 * 3600 * 1000;
+      await run(until ? 'Player muted for 24 hours.' : 'Player unmuted.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { mutedUntil: until } }));
+      return loadDossier(id, true);
+    }
+    if (kind === 'mute-forever') {
+      const until = d.player.mutedUntil === -1 ? 0 : -1;
+      await run(until === -1 ? 'Player muted permanently.' : 'Player unmuted.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { mutedUntil: until } }));
+      return loadDossier(id, true);
+    }
+    if (kind === 'delete') {
+      openModal(`
+        <p class="eyebrow">PERMANENT</p><h3>Delete player</h3>
+        <p>This erases the account, roster, wishlist, collections and progression. Type the username to confirm.</p>
+        <form class="modal-form" id="delete-form">
+          <label class="field"><span>TYPE ${esc(d.player.username)} TO CONFIRM</span><input class="input" name="confirm" required autocomplete="off"></label>
+          <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-danger" type="submit">DELETE FOREVER</button></div>
+        </form>`);
+      $('#delete-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const value = String(new FormData(event.target).get('confirm') || '').trim();
+        if (value.toLowerCase() !== d.player.username.toLowerCase()) { toast('Username does not match.', 'error'); return; }
+        closeModal();
+        try {
+          await run('Player deleted.', () => api(`/moderation/players/${id}`, { method: 'DELETE' }));
+          state.dossier = null;
+          loadPlayers();
+        } catch (_) {}
+      });
+      return;
+    }
+    if (kind === 'cooldown') {
+      await run('Cooldowns reset.', () => api(`/moderation/players/${id}/cooldowns`, { method: 'POST', body: { scope: arg } }));
+      return loadDossier(id, true);
+    }
+    if (kind === 'pity-one') {
+      await run('Pity reset.', () => api(`/moderation/players/${id}/pity/reset`, { method: 'POST', body: { bannerId: Number(arg) } }));
+      return loadDossier(id, true);
+    }
+    if (kind === 'pity-reset-all') {
+      await run('All pity reset.', () => api(`/moderation/players/${id}/pity/reset`, { method: 'POST', body: {} }));
+      return loadDossier(id, true);
+    }
+    if (kind === 'give-char') {
+      openModal(`
+        <p class="eyebrow">GRANT CHARACTER</p><h3>Give a character</h3>
+        <form class="modal-form" id="give-form">
+          <label class="field"><span>CHARACTER ID</span><input class="input" name="characterId" type="number" min="1" required></label>
+          <label class="field"><span>RARITY (OPTIONAL OVERRIDE)</span>
+            <select class="input" name="rarity"><option value="">KEEP ORIGINAL</option><option>Common</option><option>Rare</option><option>Epic</option><option>Legendary</option></select>
+          </label>
+          <label class="field"><span>LEVEL</span><input class="input" name="level" type="number" min="1" max="100" value="1"></label>
+          <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-primary" type="submit">GIVE</button></div>
+        </form>`);
+      $('#give-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = new FormData(event.target);
+        closeModal();
+        try {
+          await run('Character granted.', () => api(`/moderation/players/${id}/roster`, { method: 'POST', body: {
+            characterId: Number(form.get('characterId')),
+            rarity: form.get('rarity') || null,
+            level: Number(form.get('level'))
+          } }));
+          state.dossierTab = 'roster';
+          loadDossier(id, true);
+        } catch (_) {}
+      });
+      return;
+    }
+  } catch (_) {
+    /* toast already shown */
+  }
+}
+
+async function editRosterRow(rosterId) {
+  const row = state.dossier?.roster?.find((r) => r.id === rosterId);
+  if (!row) return;
+  openModal(`
+    <p class="eyebrow">ROSTER EDIT</p><h3>${esc(row.character?.name || 'Character')}</h3>
+    <form class="modal-form" id="roster-form">
+      <div class="grid" style="grid-template-columns:1fr 1fr;gap:9px">
+        <label class="field"><span>LEVEL</span><input class="input" name="level" type="number" min="1" max="100" value="${row.level}"></label>
+        <label class="field"><span>EXP</span><input class="input" name="exp" type="number" min="0" value="${row.exp}"></label>
+        <label class="field"><span>STARS</span><input class="input" name="stars" type="number" min="1" max="5" value="${row.stars}"></label>
+        <label class="field"><span>HUNGER</span><input class="input" name="hunger" type="number" min="0" max="100" value="${row.hunger}"></label>
+        <label class="field"><span>ENERGY</span><input class="input" name="energy" type="number" min="0" max="100" value="${row.energy}"></label>
+        <label class="field"><span>TRUST</span><input class="input" name="trust" type="number" min="0" max="100" value="${row.trust ?? 100}"></label>
+      </div>
+      <label class="field"><span>STATUS</span>
+        <select class="input" name="status">
+          ${['active', 'runaway'].map((s) => `<option value="${s}" ${row.status === s ? 'selected' : ''}>${s.toUpperCase()}</option>`).join('')}
+        </select>
+      </label>
+      <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-primary" type="submit">SAVE</button></div>
+    </form>`);
+  $('#roster-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    const payload = {
+      level: Number(form.get('level')), exp: Number(form.get('exp')), stars: Number(form.get('stars')),
+      hunger: Number(form.get('hunger')), energy: Number(form.get('energy')),
+      trust: Number(form.get('trust')), status: form.get('status')
+    };
+    closeModal();
+    try {
+      await run('Roster row saved.', () => api(`/moderation/players/${state.dossier.player.id}/roster/${rosterId}`, { method: 'PATCH', body: payload }));
+      loadDossier(state.dossier.player.id, true);
+    } catch (_) {}
+  });
+}
+
+async function removeRosterRow(rosterId) {
+  if (!await confirmBox('Remove this character from the player\'s roster?', { title: 'Remove character', danger: true })) return;
+  try {
+    await run('Character removed.', () => api(`/moderation/players/${state.dossier.player.id}/roster/${rosterId}`, { method: 'DELETE' }));
+    loadDossier(state.dossier.player.id, true);
+  } catch (_) {}
+}
+
+async function editCharacter(characterId) {
+  const char = state.catalog.items.find((c) => c.id === characterId);
+  if (!char) return;
+  openModal(`
+    <p class="eyebrow">CHARACTER EDIT</p><h3>${esc(char.name)}</h3>
+    <form class="modal-form" id="char-form">
+      <label class="field"><span>RARITY</span>
+        <select class="input" name="rarity">${['Common', 'Rare', 'Epic', 'Legendary'].map((r) => `<option ${char.rarity === r ? 'selected' : ''}>${r}</option>`).join('')}</select>
+      </label>
+      <div class="confirm-actions"><button class="btn btn-ghost" type="button" data-close>CANCEL</button><button class="btn btn-primary" type="submit">SAVE</button></div>
+    </form>`);
+  $('#char-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const rarity = new FormData(event.target).get('rarity');
+    closeModal();
+    try {
+      await run('Character updated.', () => api(`/moderation/characters/${characterId}`, { method: 'PATCH', body: { rarity } }));
+      loadCatalog();
+    } catch (_) {}
+  });
+}
+
+// ===== boot =====
+async function init() {
+  bind();
+  const valid = await restoreSession();
+  if (valid) enterConsole();
+  else lockConsole();
+}
+
+document.addEventListener('DOMContentLoaded', init);

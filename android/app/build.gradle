@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+// NOTE: the keystore is intentionally committed. It is a self-distribution
+// signature (keeps APK upgrades installable over each other), not a Play Store
+// secret. Rotate it only if you accept one reinstall for every player.
+def keystoreFile = file("../keystore/oshi.p12")
+def keystorePassword = "oshioshi-release"
+def keyAlias = "oshioshi"
+def keyPassword = "oshioshi-release"
+
+android {
+    namespace 'com.oshioshi.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.oshioshi.app"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        release {
+            if (keystoreFile.exists()) {
+                storeFile keystoreFile
+                storeType 'pkcs12'
+                storePassword keystorePassword
+                keyAlias keyAlias
+                keyPassword keyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (keystoreFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+    buildFeatures {
+        viewBinding false
+        buildConfig true
+    }
+}
