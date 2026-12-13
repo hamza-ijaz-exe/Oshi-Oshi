@@ -1,0 +1,6 @@
+# Shell scripts must stay LF even on Windows checkouts — CRLF breaks `bash`
+# (every line ends up with a trailing \r) on the Linux CI runners.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.py text eol=lf

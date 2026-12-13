@@ -50,30 +50,4 @@ jobs:
           cores: 2
           ram-size: 2048M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: |
-            set -e
-            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-            adb shell am start -n com.oshioshi.app/.MainActivity
-            sleep 15
-
-            echo "----- process check -----"
-            PID=$(adb shell pidof -s com.oshioshi.app | tr -d '\r' || true)
-            echo "pid=${PID:-DEAD}"
-
-            echo "----- logcat (errors + OshiOshi) -----"
-            adb logcat -d -v time > /tmp/full-logcat.txt || true
-            grep -E "AndroidRuntime|OshiOshi|System.err" /tmp/full-logcat.txt | tail -n 120 || true
-
-            if [ -z "$PID" ]; then
-              echo "::error::The app process died on launch (immediate crash)."
-              exit 1
-            fi
-            if grep -q "FATAL EXCEPTION" /tmp/full-logcat.txt; then
-              echo "::error::Uncaught exception during launch."
-              exit 1
-            fi
-            if grep -q "E/OshiOshi" /tmp/full-logcat.txt; then
-              echo "::error::OshiOshi logged a startup/crash error (see log above)."
-              exit 1
-            fi
-            echo "NO_CRASH - app stayed alive"
+          script: bash android/scripts/smoke.sh

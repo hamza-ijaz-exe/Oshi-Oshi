@@ -69,8 +69,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
-            enterImmersiveMode()
+            // setContentView FIRST: window.insetsController needs the decor view,
+            // which only exists once a content view has been installed. Calling
+            // it earlier throws an NPE from PhoneWindow.getInsetsController().
             setContentView(R.layout.activity_main)
+            enterImmersiveMode()
 
             prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
             webView = findViewById(R.id.webview)
