@@ -106,7 +106,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v80';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v81';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -201,7 +201,10 @@ function moderationGuard(req, res, next) {
 
   // Legacy direct-key clients (older tooling) still work.
   const legacy = String(req.get('x-moderation-key') || '');
-  if (legacy && moderation.verifyPassword(legacy)) return next();
+  if (legacy) {
+    if (moderation.verifyPassword(legacy)) return next();
+    return res.status(403).json({ error: 'Invalid moderation key.' });
+  }
 
   // Native shells and the console reach this over EventSource / download links,
   // which cannot set headers — accept the token from the query string too.

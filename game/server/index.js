@@ -26,7 +26,10 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
-const APP_LOCK = process.env.APP_LOCK !== '0';
+// App-only gatekeeper: blocks direct browser/curl access to the web UI & API.
+// Off by default so local development keeps working in a browser; `main.py`
+// (Wispbyte) sets APP_LOCK=1 so only the native shells get through.
+const APP_LOCK = process.env.APP_LOCK === '1';
 const APP_KEY = process.env.OSHI_APP_KEY || 'oshi-oshi-native-client-2026-v1';
 const COOKIE_SECRET = process.env.OSHI_COOKIE_SECRET || crypto.createHash('sha256').update(`oshi-gate:${APP_KEY}`).digest('hex');
 
