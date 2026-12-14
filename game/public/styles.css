@@ -3939,3 +3939,19 @@ body { overscroll-behavior: none; overflow-x: hidden; -webkit-text-size-adjust: 
   .mobile-brand { display: none; }
   .mobile-menu-btn { width: 36px; height: 36px; }
 }
+
+/* ===== Desktop shell window controls (minimise / quit) ===== */
+.shell-window-controls { position: fixed; top: 16px; right: 16px; z-index: 60; display: flex; gap: 8px; }
+.shell-ctl { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.03); color: var(--muted); transition: color .18s ease, border-color .18s ease, background .18s ease, transform .18s ease; }
+.shell-ctl:hover { color: var(--text); background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.18); transform: translateY(-1px); }
+.shell-ctl.shell-quit:hover { color: #ff8f8f; border-color: rgba(255,107,107,.45); background: rgba(255,107,107,.09); }
+.shell-ctl svg { width: 15px; height: 15px; }
+body.shell-desktop .login-screen .mod-entry { right: 102px; }
+
+/* ===== Summon slot themes: both banners are Ken; slot 1 violet, slot 2 gold ===== */
+.summon-kind-btn.sum-slot-1 { --kind: #b38cff; --kind-hi: #e9dcff; --kind-rgb: 179, 140, 255; --kind-ink: #150a2e; }
+.summon-kind-btn.sum-slot-2 { --kind: #ffb340; --kind-hi: #ffe1a3; --kind-rgb: 255, 179, 64; --kind-ink: #1c1003; }
+.summon-banner-full.sum-slot-1 { --kind: #b38cff; --kind-hi: #e9dcff; --kind-rgb: 179, 140, 255; --kind-ink: #150a2e; }
+.summon-banner-full.sum-slot-2 { --kind: #ffb340; --kind-hi: #ffe1a3; --kind-rgb: 255, 179, 64; --kind-ink: #1c1003; }
+.summon-banner-full.sum-slot-1 .summon-pull-ten small { color: rgba(21, 10, 46, .66); }
+.summon-banner-full.sum-slot-2 .summon-pull-ten small { color: rgba(28, 16, 3, .66); }

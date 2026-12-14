@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('oshiShell', {
   toggleFullscreen: () => ipcRenderer.invoke('shell:toggle-fullscreen'),
   fullscreenState: () => ipcRenderer.invoke('shell:fullscreen-state'),
   quit: () => ipcRenderer.invoke('shell:quit'),
+  minimize: () => ipcRenderer.invoke('shell:minimize'),
   retry: () => ipcRenderer.invoke('shell:retry'),
   installUpdate: () => ipcRenderer.invoke('shell:install-update'),
   onFullscreen: (callback) => {

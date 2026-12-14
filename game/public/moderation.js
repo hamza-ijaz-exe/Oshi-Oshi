@@ -54,6 +54,10 @@ function esc(value) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[char]));
 }
+// Attribute-context escaping (kept as an alias so templates can read clearly).
+function attr(value) {
+  return esc(value);
+}
 function num(value) { return new Intl.NumberFormat('en-US').format(Math.round(Number(value) || 0)); }
 function bytes(value) {
   const n = Number(value) || 0;
@@ -621,10 +625,19 @@ function dossierTabHtml(d, tab) {
               <div class="kv"><span>Joined</span><strong>${new Date(p.createdAt).toLocaleDateString()}</strong></div>
             </div>
           </div></div>
+          <div class="panel">
+            <div class="panel-head"><h3>Chat mute</h3><span class="chip ${p.isMuted ? 'gold' : ''}">${p.isMuted ? (p.mutedUntil === -1 ? 'MUTED FOREVER' : 'MUTED') : 'NOT MUTED'}</span></div>
+            <div class="panel-body stack">
+              <p class="cell-sub" style="line-height:1.55">Mute only blocks sending messages in Global Chat. The player can still sign in, summon, trade, bid and play everything else. Timed mutes end by themselves; "forever" lasts until you unmute.</p>
+              <div class="row">
+                <button class="btn btn-ghost btn-sm" data-dossier-act="mute" ${p.isMuted ? 'disabled' : ''}>MUTE 24H</button>
+                <button class="btn btn-ghost btn-sm" data-dossier-act="mute-forever" ${p.mutedUntil === -1 ? 'disabled' : ''}>MUTE FOREVER</button>
+                <button class="btn btn-gold btn-sm" data-dossier-act="unmute" ${!p.isMuted ? 'disabled' : ''}>UNMUTE</button>
+              </div>
+            </div>
+          </div>
           <div class="panel"><div class="panel-head"><h3>Moderation actions</h3></div><div class="panel-body stack">
             <div class="row">
-              <button class="btn btn-ghost btn-sm" data-dossier-act="mute">${p.isMuted ? 'UNMUTE' : 'MUTE 24H'}</button>
-              <button class="btn btn-ghost btn-sm" data-dossier-act="mute-forever">${p.mutedUntil === -1 ? 'UNMUTE' : 'MUTE FOREVER'}</button>
               <button class="btn btn-ghost btn-sm" data-dossier-act="kick">FORCE LOGOUT</button>
             </div>
             <div class="row">
@@ -830,8 +843,8 @@ function renderChat() {
               <td>${m.isSystem === 2 ? '<span class="chip purple">BROADCAST</span>' : m.isSystem ? '<span class="chip gold">RECEIPT</span>' : m.editedAt ? '<span class="chip">EDITED</span>' : '<span class="chip">NORMAL</span>'}</td>
               <td class="cell-sub">${timeAgo(m.createdAt)}</td>
               <td><div class="row" style="gap:5px;justify-content:flex-end">
-                ${m.deleted ? '' : `<button class="btn btn-ghost btn-xs" data-chat-del="${m.id}">SOFT DELETE</button>
-                <button class="btn btn-danger btn-xs" data-chat-purge="${m.id}">PURGE</button>`}
+                ${m.deleted ? '' : `<button class="btn btn-ghost btn-xs" data-chat-del="${m.id}">SOFT DELETE</button>`}
+                <button class="btn btn-danger btn-xs" data-chat-purge="${m.id}">PURGE</button>
               </div></td>
             </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No chat messages.</div></td></tr>'}
         </tbody>
@@ -1440,6 +1453,7 @@ function renderDb() {
     <div class="panel">
       <div class="panel-head"><h3>Maintenance</h3><span class="chip gold">DESTRUCTIVE OPS TAKE A BACKUP FIRST</span></div>
       <div class="panel-body stack">
+        <p class="cell-sub" style="line-height:1.55">These operate on the live <span class="mono">game.db</span> on the server. <strong>CHECKPOINT WAL &amp; VACUUM</strong> flushes the write-ahead log and compacts the file (safe, do it when idle). <strong>CREATE BACKUP NOW</strong> writes a timestamped copy to the server's backups folder. <strong>DOWNLOAD LIVE .DB</strong> pulls the whole database to your PC. <strong>RESTORE UPLOAD</strong> replaces the live database with a .db file you pick — this disconnects players. <strong>RUN WIPE</strong> deletes only the chosen scope (chat / logs / players / full seed reset). The tables and backup panels below are read-only status.</p>
         <div class="row">
           <button class="btn btn-ghost btn-sm" data-act="checkpoint">CHECKPOINT WAL & VACUUM</button>
           <button class="btn btn-ghost btn-sm" data-act="backup">CREATE BACKUP NOW</button>
@@ -1525,7 +1539,7 @@ function renderSettings(s, version) {
             <select class="input" id="set-critical" style="width:auto"><option value="0" ${s.shellCritical ? '' : 'selected'}>NO</option><option value="1" ${s.shellCritical ? 'selected' : ''}>YES</option></select>
           </div>
           <button class="btn btn-primary" data-act="save-settings">SAVE UPDATE CHANNEL</button>
-          <div class="cell-sub">Clients poll <span class="mono">/api/version</span> every 5 minutes and on focus; they show an UPDATE READY chip when the build stamp changes.</div>
+          <div class="cell-sub" style="line-height:1.55">This is the server-side gate for native shells (Windows .exe / Android app). Set the minimum shell version that may keep playing: older installs get a blocking UPDATE REQUIRED prompt with the notes above (forced when Critical = YES). Clients poll <span class="mono">/api/version</span> every 5 minutes and on focus, so a new build stamp shows the UPDATE READY chip. It does not push installers itself — publish those on GitHub Releases.</div>
         </div>
       </div>
     </div>`;
@@ -2060,13 +2074,16 @@ async function dossierAction(kind, arg) {
       return;
     }
     if (kind === 'mute') {
-      const until = d.player.mutedUntil > 0 || d.player.mutedUntil === -1 ? 0 : Date.now() + 24 * 3600 * 1000;
-      await run(until ? 'Player muted for 24 hours.' : 'Player unmuted.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { mutedUntil: until } }));
+      const until = Date.now() + 24 * 3600 * 1000;
+      await run('Player muted for 24 hours.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { mutedUntil: until } }));
       return loadDossier(id, true);
     }
     if (kind === 'mute-forever') {
-      const until = d.player.mutedUntil === -1 ? 0 : -1;
-      await run(until === -1 ? 'Player muted permanently.' : 'Player unmuted.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { mutedUntil: until } }));
+      await run('Player muted permanently.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { mutedUntil: -1 } }));
+      return loadDossier(id, true);
+    }
+    if (kind === 'unmute') {
+      await run('Player unmuted.', () => api(`/moderation/players/${id}`, { method: 'PATCH', body: { mutedUntil: 0 } }));
       return loadDossier(id, true);
     }
     if (kind === 'delete') {
@@ -2201,8 +2218,28 @@ async function editCharacter(characterId) {
   });
 }
 
+// ===== desktop shell window controls =====
+function applyShellControls() {
+  const shell = window.oshiShell;
+  if (!shell) return;
+  document.body.classList.add('shell-desktop');
+  const canMin = typeof shell.minimize === 'function';
+  const canQuit = typeof shell.quit === 'function';
+  $$('.shell-window-controls').forEach((el) => el.classList.toggle('hidden', !(canMin || canQuit)));
+  $$('.shell-minimize').forEach((el) => el.classList.toggle('hidden', !canMin));
+  $$('.shell-quit').forEach((el) => el.classList.toggle('hidden', !canQuit));
+}
+
+document.addEventListener('click', (event) => {
+  const min = event.target.closest('[data-shell-minimize]');
+  if (min) { window.oshiShell?.minimize?.(); return; }
+  const quit = event.target.closest('[data-shell-quit]');
+  if (quit) { window.oshiShell?.quit?.(); return; }
+});
+
 // ===== boot =====
 async function init() {
+  applyShellControls();
   bind();
   const valid = await restoreSession();
   if (valid) enterConsole();

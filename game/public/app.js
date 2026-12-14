@@ -2754,10 +2754,12 @@ function summonBannerCard(item, index) {
   const toGlyphs = (text, offset) => Array.from(text).map((letter, i) => `<span class="glyph" style="--g:${offset + i}">${letter === ' ' ? '&nbsp;' : esc(letter)}</span>`).join('');
   const glyphs = `<span class="name-line">${toGlyphs(lineOne, 0)}</span>${lineTwo ? `<span class="name-line">${toGlyphs(lineTwo, lineOne.length + 1)}</span>` : ''}`;
   const kindLabel = kind === 'ken' ? 'KEN STANDARD' : 'YEN STANDARD';
+  const slotClass = Number(item.slot) === 2 ? 'sum-slot-2' : 'sum-slot-1';
+  const slotChip = Number(item.slot) === 2 ? 'gold' : 'purple';
   const pool = [['Common', 50], ['Rare', 35], ['Epic', 15], ['Legendary', 0]];
   const remaining = Math.max(0, item.endsAt - serverNow());
   return `
-    <article class="summon-banner-full sum-${kind}" style="--i:${index}">
+    <article class="summon-banner-full sum-${kind} ${slotClass}" style="--i:${index}">
       <div class="summon-banner-art"><img src="${attr(safeImage(featured?.image || PLACEHOLDER))}" alt="${attr(charName)}"></div>
       <span class="summon-scan" aria-hidden="true"></span>
       <span class="summon-spark s1" aria-hidden="true"></span>
@@ -2766,8 +2768,8 @@ function summonBannerCard(item, index) {
 
       <div class="summon-banner-copy">
         <div class="summon-banner-tags">
-          <span class="chip gold">✦ FEATURED PROTOCOL</span>
-          <span class="chip cyan">${kindLabel}</span>
+          <span class="chip ${slotChip}">✦ FEATURED PROTOCOL</span>
+          <span class="chip ${slotChip}">${kindLabel}</span>
           <span class="chip green">LIVE</span>
           <span class="chip banner-timer">ENDS IN <strong data-ends="${attr(item.endsAt)}">${clock(remaining)}</strong></span>
         </div>
@@ -2830,7 +2832,8 @@ function renderSummon() {
     const unit = item.featured?.[0]?.name || 'CLASSIFIED';
     const name = item.title.split('//')[0].trim() || 'Featured Summon';
     const slotLabel = item.slot === 2 ? 'SLOT 2' : 'SLOT 1';
-    return `<button type="button" class="summon-kind-btn sum-${attr(itemCurrency)} ${active ? 'active' : ''}" style="--i:${index}" data-action="summon-switch" data-id="${attr(item.id)}" aria-pressed="${active}">
+    const slotClass = item.slot === 2 ? 'sum-slot-2' : 'sum-slot-1';
+    return `<button type="button" class="summon-kind-btn sum-${attr(itemCurrency)} ${slotClass} ${active ? 'active' : ''}" style="--i:${index}" data-action="summon-switch" data-id="${attr(item.id)}" aria-pressed="${active}">
       <span class="summon-kind-icon">${icon('star')}</span>
       <span class="summon-kind-copy"><small>${slotLabel} // ${itemCurrency === 'yen' ? 'YEN STANDARD' : 'KEN STANDARD'} // FEATURING ${esc(unit)}</small><strong>${esc(name)}</strong></span>
       <span class="summon-kind-cost">${currencyExact(itemCost.single, itemCurrency)}<i>/</i>${currencyExact(itemCost.ten, itemCurrency)}</span>
@@ -5330,6 +5333,10 @@ async function handleAction(button) {
       renderDashChart();
       return;
     }
+    if (action === 'shell-minimize') {
+      window.oshiShell?.minimize?.();
+      return;
+    }
     if (action === 'shell-quit') {
       window.oshiShell?.quit?.();
       return;
@@ -6344,8 +6351,21 @@ window.oshiLeave = async () => {
 async function init() {
   hydrateIcons();
   bindEvents();
-  // Quit control only exists inside the desktop shell.
-  if (window.oshiShell?.quit) $('#top-quit')?.classList.remove('hidden');
+  // Window controls only exist inside the desktop shell (never in a browser).
+  const shell = window.oshiShell;
+  if (shell) {
+    document.body.classList.add('shell-desktop');
+    const canMin = typeof shell.minimize === 'function';
+    const canQuit = typeof shell.quit === 'function';
+    $('#top-min')?.classList.toggle('hidden', !canMin);
+    $('#top-quit')?.classList.toggle('hidden', !canQuit);
+    const loginControls = $('#login-window-controls');
+    if (loginControls) {
+      loginControls.classList.toggle('hidden', !(canMin || canQuit));
+      $('.shell-minimize', loginControls)?.classList.toggle('hidden', !canMin);
+      $('.shell-quit', loginControls)?.classList.toggle('hidden', !canQuit);
+    }
+  }
   updateAuthMode();
   startTicker();
   await loadSpotlight();

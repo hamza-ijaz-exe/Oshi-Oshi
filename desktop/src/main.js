@@ -252,6 +252,10 @@ function notifyLeave() {
 
 // Topbar ✕ button: mark as a deliberate quit (skips the confirm dialog) and
 // tell the page to drop its online presence before the window goes away.
+ipcMain.handle('shell:minimize', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+  return true;
+});
 ipcMain.handle('shell:quit', async () => {
   await notifyLeave();
   app.isQuitting = true;

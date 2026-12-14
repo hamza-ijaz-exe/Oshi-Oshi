@@ -360,3 +360,10 @@ table.mod-table tr.is-removing:hover td { background: rgba(255, 185, 95, .08); }
 .feed-icon.k-presence { background: var(--green-soft); color: var(--green); }
 .feed-icon.k-chat { background: var(--cyan-soft); color: var(--cyan); }
 .feed-icon.k-notification { background: var(--gold-soft); color: var(--gold); }
+
+/* ===== Desktop shell window controls (minimise / quit) ===== */
+.shell-window-controls { position: fixed; top: 16px; right: 16px; z-index: 30; display: flex; gap: 8px; }
+.shell-ctl { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.03); color: var(--muted); transition: color .18s ease, border-color .18s ease, background .18s ease, transform .18s ease; }
+.shell-ctl:hover { color: var(--text); background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.18); transform: translateY(-1px); }
+.shell-ctl.shell-quit:hover { color: #ff8f8f; border-color: rgba(255,107,107,.45); background: rgba(255,107,107,.09); }
+.shell-ctl .icon { width: 15px; height: 15px; }
