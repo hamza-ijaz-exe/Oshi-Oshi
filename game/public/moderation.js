@@ -581,7 +581,7 @@ function renderDossier() {
           </div>
         </div>
         <div class="row">
-          ${p.isBanned ? '<span class="chip red">BANNED</span>' : p.isMuted ? '<span class="chip gold">MUTED</span>' : p.online ? '<span class="chip green">ONLINE</span>' : '<span class="chip">OFFLINE</span>'}
+          ${p.isBanned ? '<span class="chip red">BANNED</span>' : (p.isMuted ?? (Number(p.mutedUntil || 0) === -1 || Number(p.mutedUntil || 0) > Date.now())) ? '<span class="chip gold">MUTED</span>' : p.online ? '<span class="chip green">ONLINE</span>' : '<span class="chip">OFFLINE</span>'}
           <button class="btn btn-ghost btn-sm" data-dossier-close>CLOSE</button>
         </div>
       </div>
@@ -597,7 +597,11 @@ function renderDossier() {
 function dossierTabHtml(d, tab) {
   const p = d.player;
   if (tab === 'account') {
-    const mutedLabel = p.mutedUntil === -1 ? 'PERMANENT' : p.mutedUntil > Date.now() ? new Date(p.mutedUntil).toLocaleString() : 'NOT MUTED';
+    const mutedUntil = Number(p.mutedUntil || 0);
+    // Server sends isMuted; the fallback keeps the buttons correct even if an
+    // older cached response omits it (the original grayed-out UNMUTE bug).
+    const isMuted = p.isMuted ?? (mutedUntil === -1 || mutedUntil > Date.now());
+    const mutedLabel = mutedUntil === -1 ? 'PERMANENT' : mutedUntil > Date.now() ? new Date(mutedUntil).toLocaleString() : 'NOT MUTED';
     return `
       <div class="detail-grid">
         <form class="stack" id="dossier-account-form">
@@ -626,13 +630,13 @@ function dossierTabHtml(d, tab) {
             </div>
           </div></div>
           <div class="panel">
-            <div class="panel-head"><h3>Chat mute</h3><span class="chip ${p.isMuted ? 'gold' : ''}">${p.isMuted ? (p.mutedUntil === -1 ? 'MUTED FOREVER' : 'MUTED') : 'NOT MUTED'}</span></div>
+            <div class="panel-head"><h3>Chat mute</h3><span class="chip ${isMuted ? 'gold' : ''}">${isMuted ? (mutedUntil === -1 ? 'MUTED FOREVER' : 'MUTED') : 'NOT MUTED'}</span></div>
             <div class="panel-body stack">
               <p class="cell-sub" style="line-height:1.55">Mute only blocks sending messages in Global Chat. The player can still sign in, summon, trade, bid and play everything else. Timed mutes end by themselves; "forever" lasts until you unmute.</p>
               <div class="row">
-                <button class="btn btn-ghost btn-sm" data-dossier-act="mute" ${p.isMuted ? 'disabled' : ''}>MUTE 24H</button>
-                <button class="btn btn-ghost btn-sm" data-dossier-act="mute-forever" ${p.mutedUntil === -1 ? 'disabled' : ''}>MUTE FOREVER</button>
-                <button class="btn btn-gold btn-sm" data-dossier-act="unmute" ${!p.isMuted ? 'disabled' : ''}>UNMUTE</button>
+                <button class="btn btn-ghost btn-sm" data-dossier-act="mute" ${isMuted ? 'disabled' : ''}>MUTE 24H</button>
+                <button class="btn btn-ghost btn-sm" data-dossier-act="mute-forever" ${mutedUntil === -1 ? 'disabled' : ''}>MUTE FOREVER</button>
+                <button class="btn btn-gold btn-sm" data-dossier-act="unmute" ${!isMuted ? 'disabled' : ''}>UNMUTE</button>
               </div>
             </div>
           </div>

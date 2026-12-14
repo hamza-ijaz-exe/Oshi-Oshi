@@ -282,6 +282,9 @@ function getPlayerDossier(userId) {
       isBanned: Boolean(user.is_banned),
       banReason: user.ban_reason || '',
       mutedUntil: user.muted_until || 0,
+      // Same computation the players list uses: without it the dossier's
+      // UNMUTE button stayed disabled after MUTE because isMuted was undefined.
+      isMuted: user.muted_until === -1 || (user.muted_until || 0) > stamp,
       createdAt: user.created_at,
       lastSeen: user.last_seen,
       online,
