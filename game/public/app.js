@@ -5521,7 +5521,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=89';
+      window.location.href = '/moderation.html?v=90';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);

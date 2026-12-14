@@ -26,6 +26,7 @@ const state = {
   economy: null,
   monitor: null,
   drops: null,
+  dropsTimer: null,
   db: null,
   settings: null,
   logs: { logs: [], events: [] },
@@ -258,6 +259,7 @@ function lockConsole(message = '') {
   clearInterval(state.poll);
   state.poll = null;
   stopRemovalPoll();
+  stopDropsAdminPoll();
   state.mediaRemovals = {};
   state.removalSig = '';
   $('#mod-app').classList.add('hidden');
@@ -1446,6 +1448,60 @@ async function loadDrops() {
   const data = await api('/moderation/drops');
   state.drops = data;
   renderDropsAdmin();
+  startDropsAdminPoll();
+}
+
+// The console keeps the drops section live (metrics + history) without
+// re-rendering the settings form, so typed values are never clobbered.
+function stopDropsAdminPoll() {
+  if (state.dropsTimer) {
+    clearInterval(state.dropsTimer);
+    state.dropsTimer = null;
+  }
+}
+
+function startDropsAdminPoll() {
+  if (state.dropsTimer) return;
+  state.dropsTimer = setInterval(async () => {
+    if (state.section !== 'drops' || !state.token) { stopDropsAdminPoll(); return; }
+    const active = document.activeElement;
+    if (active && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName) && active.closest('#mod-main')) return;
+    try {
+      const data = await api('/moderation/drops');
+      if (state.section !== 'drops') return;
+      state.drops = data;
+      paintDropsAdminLive(data);
+    } catch (_) {
+      /* transient: next tick retries */
+    }
+  }, 3000);
+}
+
+function paintDropsAdminLive(data) {
+  const stats = data.stats || {};
+  const history = data.history || [];
+  const nextIn = Math.max(0, Math.round(((data.nextSpawnAt || 0) - (data.serverTime || Date.now())) / 1000));
+  const claimRate = stats.total ? Math.round(((stats.claimed || 0) / stats.total) * 100) : 0;
+  const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  setText('drops-stat-active', num(stats.active || 0));
+  setText('drops-stat-next', `NEXT IN ${nextIn}S`);
+  setText('drops-stat-claimed', num(stats.claimed || 0));
+  setText('drops-stat-rate', `${claimRate}% CLAIM RATE`);
+  setText('drops-stat-expired', num(stats.expired || 0));
+  setText('drops-history-count', `${num(history.length)} ROWS`);
+  const body = document.getElementById('drops-history-body');
+  if (body) body.innerHTML = dropsHistoryRows(history);
+}
+
+function dropsHistoryRows(history) {
+  return history.length ? history.map((row) => `
+    <tr>
+      <td><div class="cell-main"><div><strong>${esc(row.name)}</strong><div class="cell-sub">#${num(row.characterId)}</div></div></div></td>
+      <td><span class="tag ${esc(row.rarity)}">${esc(row.rarity)}</span></td>
+      <td>${row.status === 'active' ? '<span class="chip cyan">LIVE</span>' : row.status === 'claimed' ? '<span class="chip green">CLAIMED</span>' : '<span class="chip">EXPIRED</span>'}</td>
+      <td class="cell-sub">${row.pickedBy ? esc(row.pickedBy.displayName || row.pickedBy.username) : '—'}</td>
+      <td class="cell-sub">${timeAgo(row.createdAt)}</td>
+    </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No drops yet.</div></td></tr>';
 }
 
 function renderDropsAdmin() {
@@ -1459,9 +1515,9 @@ function renderDropsAdmin() {
 
   $('#mod-main').innerHTML = `
     <div class="grid grid-4">
-      <div class="metric"><div class="metric-label"><span>Live drops</span><span>ACTIVE</span></div><div class="metric-value">${num(stats.active || 0)}</div><div class="metric-sub">NEXT IN ${nextIn}S</div></div>
-      <div class="metric is-good"><div class="metric-label"><span>Claimed</span><span>WON</span></div><div class="metric-value">${num(stats.claimed || 0)}</div><div class="metric-sub">${claimRate}% CLAIM RATE</div></div>
-      <div class="metric"><div class="metric-label"><span>Expired</span><span>MISSED</span></div><div class="metric-value">${num(stats.expired || 0)}</div><div class="metric-sub">${num(s.claimSec)}S CLAIM WINDOW</div></div>
+      <div class="metric"><div class="metric-label"><span>Live drops</span><span>ACTIVE</span></div><div class="metric-value" id="drops-stat-active">${num(stats.active || 0)}</div><div class="metric-sub" id="drops-stat-next">NEXT IN ${nextIn}S</div></div>
+      <div class="metric is-good"><div class="metric-label"><span>Claimed</span><span>WON</span></div><div class="metric-value" id="drops-stat-claimed">${num(stats.claimed || 0)}</div><div class="metric-sub" id="drops-stat-rate">${claimRate}% CLAIM RATE</div></div>
+      <div class="metric"><div class="metric-label"><span>Expired</span><span>MISSED</span></div><div class="metric-value" id="drops-stat-expired">${num(stats.expired || 0)}</div><div class="metric-sub">${num(s.claimSec)}S CLAIM WINDOW</div></div>
       <div class="metric"><div class="metric-label"><span>Interval</span><span>GAP</span></div><div class="metric-value">${num(s.minGapSec)}-${num(s.maxGapSec)}s</div><div class="metric-sub">${s.enabled ? 'AUTO DROPS ON' : 'AUTO DROPS PAUSED'}</div></div>
     </div>
 
@@ -1480,10 +1536,10 @@ function renderDropsAdmin() {
           </div>
           <label class="field"><span>PLAYER CLAIM COOLDOWN (SEC, 0 = NONE)</span><input class="input" id="drops-cooldown" type="number" min="0" max="3600" value="${num(s.playerCooldownSec)}"></label>
           <div class="grid grid-4">
-            <label class="field"><span>COMMON %</span><input class="input" id="drops-common" type="number" step="0.01" min="0" max="100" value="${num(s.chances.Common)}"></label>
-            <label class="field"><span>RARE %</span><input class="input" id="drops-rare" type="number" step="0.01" min="0" max="100" value="${num(s.chances.Rare)}"></label>
-            <label class="field"><span>EPIC %</span><input class="input" id="drops-epic" type="number" step="0.01" min="0" max="100" value="${num(s.chances.Epic)}"></label>
-            <label class="field"><span>LEGENDARY %</span><input class="input" id="drops-legendary" type="number" step="0.01" min="0" max="100" value="${num(s.chances.Legendary)}"></label>
+            <label class="field"><span>COMMON %</span><input class="input" id="drops-common" type="number" step="0.01" min="0" max="100" value="${Number(s.chances.Common)}"></label>
+            <label class="field"><span>RARE %</span><input class="input" id="drops-rare" type="number" step="0.01" min="0" max="100" value="${Number(s.chances.Rare)}"></label>
+            <label class="field"><span>EPIC %</span><input class="input" id="drops-epic" type="number" step="0.01" min="0" max="100" value="${Number(s.chances.Epic)}"></label>
+            <label class="field"><span>LEGENDARY %</span><input class="input" id="drops-legendary" type="number" step="0.01" min="0" max="100" value="${Number(s.chances.Legendary)}"></label>
           </div>
           <p class="cell-sub">Chances must total 100% and are rolled fresh for every drop. The gap is the random delay between drops; the claim window is how long each drop stays grabbable.</p>
           <div class="row">
@@ -1504,17 +1560,10 @@ function renderDropsAdmin() {
     </div>
 
     <div class="panel">
-      <div class="panel-head"><h3>Drop history</h3><span class="chip">${num(history.length)} ROWS</span></div>
+      <div class="panel-head"><h3>Drop history</h3><span class="chip" id="drops-history-count">${num(history.length)} ROWS</span></div>
       <div class="table-wrap"><table class="mod-table">
         <thead><tr><th>Character</th><th>Rarity</th><th>Status</th><th>Picked by</th><th>When</th></tr></thead>
-        <tbody>${history.length ? history.map((row) => `
-          <tr>
-            <td><div class="cell-main"><div><strong>${esc(row.name)}</strong><div class="cell-sub">#${num(row.characterId)}</div></div></div></td>
-            <td><span class="tag ${esc(row.rarity)}">${esc(row.rarity)}</span></td>
-            <td>${row.status === 'active' ? '<span class="chip cyan">LIVE</span>' : row.status === 'claimed' ? '<span class="chip green">CLAIMED</span>' : '<span class="chip">EXPIRED</span>'}</td>
-            <td class="cell-sub">${row.pickedBy ? esc(row.pickedBy.displayName || row.pickedBy.username) : '—'}</td>
-            <td class="cell-sub">${timeAgo(row.createdAt)}</td>
-          </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No drops yet.</div></td></tr>'}</tbody>
+        <tbody id="drops-history-body">${dropsHistoryRows(history)}</tbody>
       </table></div>
     </div>`;
   wireCharacterPicker('pick-drop');
