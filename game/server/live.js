@@ -5,7 +5,9 @@
 // SSE, and retains a bounded ring buffer of server events and error logs.
 const MAX_EVENTS = 500;
 const MAX_LOGS = 200;
-const ONLINE_TTL = 2 * 60 * 1000;
+// The client heartbeats every 10s, so 30s of silence means "gone" — was 2min,
+// which is why players lingered online long after closing the app.
+const ONLINE_TTL = 30 * 1000;
 
 const events = [];
 const logs = [];

@@ -9,6 +9,12 @@ const state = {
   token: sessionStorage.getItem('oshi_mod_token') || '',
   section: 'overview',
   overview: null,
+  // Background media removals: id -> task from /moderation/media/removals
+  mediaRemovals: {},
+  removalSig: '',
+  removalTimer: null,
+  removalRunning: new Set(),
+  removalReported: new Set(),
   players: { q: '', sort: 'worth', page: 1, total: 0, pages: 1, list: [] },
   dossier: null,
   dossierTab: 'account',
@@ -245,6 +251,9 @@ function lockConsole(message = '') {
   stopStream();
   clearInterval(state.poll);
   state.poll = null;
+  stopRemovalPoll();
+  state.mediaRemovals = {};
+  state.removalSig = '';
   $('#mod-app').classList.add('hidden');
   $('#mod-login').classList.remove('hidden');
   if (message) $('#mod-login-error').textContent = message;
@@ -296,6 +305,8 @@ async function loadSection(section) {
   } catch (error) {
     $('#mod-main').innerHTML = `<div class="panel"><div class="panel-body"><div class="empty"><strong>Could not load this section.</strong>${esc(error.message)}</div></div></div>`;
   }
+  // Re-attach to a removal still running when we come back to the section.
+  if (runningRemovalCount()) ensureRemovalPoll();
 }
 
 // ===== SSE live feed =====
@@ -845,6 +856,119 @@ async function loadCatalog() {
   renderCatalog();
 }
 
+// ===== Background media removal =====
+// DELETE answers 202 immediately and the work continues on the server; we poll
+// progress here so the console (and the whole game) stay interactive.
+function stopRemovalPoll() {
+  if (state.removalTimer) {
+    clearInterval(state.removalTimer);
+    state.removalTimer = null;
+  }
+}
+
+function ensureRemovalPoll() {
+  if (state.removalTimer) return;
+  state.removalTimer = setInterval(pollRemovals, 1500);
+  pollRemovals();
+}
+
+function runningRemovalCount() {
+  return Object.values(state.mediaRemovals).filter((task) => task.status === 'running').length;
+}
+
+async function startMediaRemoval(id) {
+  const numeric = Number(id);
+  const where = state.catalog.items.find((item) => Number(item.id) === numeric);
+  let result = null;
+  try {
+    result = await api(`/moderation/media/${numeric}`, { method: 'DELETE' });
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  const task = (result && result.removal) || {
+    id: numeric,
+    title: (where && where.title) || `#${numeric}`,
+    status: 'running',
+    phase: 'queued',
+    total: 0,
+    processed: 0,
+    startedAt: Date.now()
+  };
+  state.mediaRemovals[numeric] = task;
+  state.removalRunning.add(numeric);
+  state.removalSig = '';
+  toast(`Removing "${task.title}" in the background — you can keep working.`, 'success');
+  if (state.section === 'catalog') renderCatalog();
+  ensureRemovalPoll();
+}
+
+async function pollRemovals() {
+  if (!state.token) return stopRemovalPoll();
+  let data = null;
+  try {
+    data = await api('/moderation/media/removals');
+  } catch (_) {
+    return;
+  }
+  const list = (data && data.removals) || [];
+  const sig = list.map((task) => `${task.id}:${task.status}:${task.phase}`).join('|');
+  const isRunning = new Set(list.filter((task) => task.status === 'running').map((task) => Number(task.id)));
+
+  for (const task of list) {
+    const key = Number(task.id);
+    const sat = `${task.status}:${key}`;
+    if (task.status === 'done' && !state.removalReported.has(sat)) {
+      state.removalReported.add(sat);
+      toast(`Removed "${task.title}" — ${task.removedChars} orphan characters deleted, ${task.repointed} re-pointed.`, 'success');
+      if (state.section === 'catalog') loadCatalog();
+    } else if (task.status === 'error' && !state.removalReported.has(sat)) {
+      state.removalReported.add(sat);
+      toast(`Could not remove "${task.title}": ${task.error || 'unknown error'}`, 'error');
+      if (state.section === 'catalog') loadCatalog();
+    }
+  }
+
+  if (sig !== state.removalSig) {
+    state.removalSig = sig;
+    state.mediaRemovals = {};
+    for (const task of list) state.mediaRemovals[Number(task.id)] = task;
+    state.removalRunning = isRunning;
+    if (state.section === 'catalog') renderCatalog();
+  } else {
+    state.removalRunning = isRunning;
+  }
+
+  for (const task of list) {
+    if (task.status === 'done') state.removalReported.add(`done:${Number(task.id)}`);
+    if (task.status === 'error') state.removalReported.add(`error:${Number(task.id)}`);
+  }
+
+  if (!isRunning.size) {
+    stopRemovalPoll();
+    if (state.section === 'catalog') loadCatalog();
+  }
+}
+
+function runningRemovalHtml() {
+  const count = runningRemovalCount();
+  if (!count) return '';
+  return `<div class="removal-banner"><span class="spin"></span><div><strong>${count === 1 ? 'A title is' : `${count} titles are`} being removed in the background.</strong><span>The archive stays fully usable — this list refreshes when the work finishes.</span></div></div>`;
+}
+
+// REMOVE button, or a live progress chip while that title is being removed.
+function mediaActionCell(item) {
+  const task = state.mediaRemovals[Number(item.id)];
+  if (task && task.status === 'running') {
+    const pct = task.total ? ` ${Math.round((task.processed / task.total) * 100)}%` : '';
+    return `<span class="chip gold removal-chip"><span class="spin"></span>${esc(task.phase || 'starting')}${pct}</span>`;
+  }
+  if (task && task.status === 'error') {
+    return `<span class="chip red" title="${attr(task.error || '')}">FAILED</span>`;
+  }
+  return `<button class="btn btn-danger btn-xs" data-media-del="${attr(item.id)}">REMOVE</button>`;
+}
+
 function renderCatalog() {
   const c = state.catalog;
   const isMedia = c.tab === 'media';
@@ -877,6 +1001,7 @@ function renderCatalog() {
               ${['Common', 'Rare', 'Epic', 'Legendary'].map((r) => `<option value="${r}" ${c.rarity === r ? 'selected' : ''}>${r.toUpperCase()}</option>`).join('')}
             </select>`}
         </div>
+        ${isMedia ? runningRemovalHtml() : ''}
       </div>
       <div class="table-wrap"><table class="mod-table">
         <thead>${isMedia
@@ -884,7 +1009,7 @@ function renderCatalog() {
           : '<tr><th>Character</th><th>Rarity</th><th>Source title</th><th class="num">Owned</th><th class="num">Favs</th><th></th></tr>'}</thead>
         <tbody>
           ${c.items.length ? (isMedia ? c.items.map((m) => `
-            <tr>
+            <tr class="${state.mediaRemovals[Number(m.id)]?.status === 'running' ? 'is-removing' : ''}">
               <td><div class="cell-main"><div><strong>${esc(m.title)}</strong><div class="cell-sub">#${num(m.id)} · ${esc(m.romaji || '')}</div></div></div></td>
               <td>${m.mediaType === 'MANGA' ? '<span class="chip purple">MANGA</span>' : '<span class="chip cyan">ANIME</span>'}</td>
               <td class="cell-sub">${esc(m.format || '—')}</td>
@@ -892,7 +1017,7 @@ function renderCatalog() {
               <td class="num">${num(m.charCount || 0)}</td>
               <td><span class="chip ${m.source === 'anilist' ? 'cyan' : ''}">${esc(String(m.source || 'dataset').toUpperCase())}</span></td>
               <td class="cell-sub">${m.importedAt ? timeAgo(m.importedAt) : '?'}</td>
-              <td><button class="btn btn-danger btn-xs" data-media-del="${m.id}">REMOVE</button></td>
+              <td>${mediaActionCell(m)}</td>
             </tr>`).join('') : c.items.map((ch) => `
             <tr>
               <td><div class="cell-main"><div><strong>${esc(ch.name)}</strong><div class="cell-sub">#${num(ch.id)}</div></div></div></td>
@@ -1773,9 +1898,10 @@ function bind() {
     if (mediaDel) {
       const id = mediaDel.dataset.mediaDel;
       if (await confirmBox('Remove this title from the archive? Its characters are removed unless they also appear elsewhere.', { title: 'Remove media', danger: true })) {
-        await run('Title removed.', () => api(`/moderation/media/${id}`, { method: 'DELETE' }));
-        return loadCatalog();
+        // 202 = queued; keep the row visible, greyed out, while it works.
+        return startMediaRemoval(id);
       }
+      return;
     }
     const charDel = target.closest('[data-char-del]');
     if (charDel) {

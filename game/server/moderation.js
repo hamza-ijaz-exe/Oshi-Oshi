@@ -678,58 +678,190 @@ function listMedia({ q = '', type = 'ALL', source = 'ALL', page = 1, limit = 30,
   };
 }
 
+// Media removal used to run synchronously inside one transaction plus a full
+// 83k-row FTS rebuild: the event loop stalled, every API call stopped, the game
+// went unresponsive and Wispbyte's healthcheck eventually SIGINT'd the server.
+// It now starts immediately and processes a small chunk per event-loop turn so
+// everything else stays live; the caller polls listMediaRemovals().
+const mediaRemovals = new Map();
+
+function tick() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function listMediaRemovals() {
+  const cutoff = now() - 10 * 60 * 1000;
+  for (const [key, task] of mediaRemovals) {
+    if (task.status !== 'running' && (task.finishedAt || 0) < cutoff) mediaRemovals.delete(key);
+  }
+  return [...mediaRemovals.values()].sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+}
+
 function removeMedia(animeId, { deleteOrphans = true } = {}) {
   const id = Number(animeId);
   const existing = db.prepare('SELECT * FROM anime WHERE id = ?').get(id);
   if (!existing) throw codedError('Title not found in database.', 'NOT_FOUND');
+  const title = existing.title_english || existing.title_romaji || existing.title_native || `#${id}`;
 
-  let removedChars = 0;
-  let repointed = 0;
+  const current = mediaRemovals.get(id);
+  if (current && current.status === 'running') {
+    return { started: true, alreadyRunning: true, id, title, removal: current };
+  }
 
+  const task = {
+    id,
+    title,
+    status: 'running',
+    phase: 'queued',
+    total: 0,
+    processed: 0,
+    removedChars: 0,
+    repointed: 0,
+    startedAt: now(),
+    finishedAt: 0,
+    error: null
+  };
+  mediaRemovals.set(id, task);
+
+  live.pushEvent('moderation', { message: `Queued removal of "${title}" — running in the background.` });
+  runMediaRemoval(task, deleteOrphans).catch((error) => {
+    task.status = 'error';
+    task.phase = 'failed';
+    task.error = String((error && error.message) || error);
+    task.finishedAt = now();
+    live.pushEvent('moderation', { message: `Media removal failed for "${task.title}": ${task.error}` });
+  });
+  return { started: true, id, title, removal: task };
+}
+
+async function runMediaRemoval(task, deleteOrphans) {
+  const id = task.id;
+  task.phase = 'scanning';
+  await tick();
+
+  const affected = db.prepare('SELECT id FROM characters WHERE primary_anime_id = ?').all(id).map((r) => r.id);
+  task.total = affected.length;
+  await tick();
+
+  // Unlink appearances FIRST, exactly like the old synchronous version did:
+  // characters have an FK to appearances and an FK to anime, so those rows must
+  // be gone before any character may be repointed or deleted.
+  task.phase = 'unlinking appearances';
+  await tick();
   tx(() => {
-    const affected = db.prepare('SELECT id FROM characters WHERE primary_anime_id = ?').all(id).map((r) => r.id);
     db.prepare('DELETE FROM appearances WHERE anime_id = ?').run(id);
-
-    for (const charId of affected) {
-      const nextApp = db.prepare(`
-        SELECT ap.anime_id, ap.role
-        FROM appearances ap
-        JOIN anime a ON a.id = ap.anime_id
-        WHERE ap.character_id = ?
-        ORDER BY CASE ap.role WHEN 'MAIN' THEN 0 WHEN 'SUPPORTING' THEN 1 ELSE 2 END, a.popularity DESC
-        LIMIT 1
-      `).get(charId);
-
-      if (nextApp) {
-        db.prepare('UPDATE characters SET primary_anime_id = ?, primary_role = ? WHERE id = ?')
-          .run(nextApp.anime_id, nextApp.role, charId);
-        repointed += 1;
-        continue;
-      }
-
-      const inUse =
-        db.prepare('SELECT 1 FROM roster WHERE character_id = ? LIMIT 1').get(charId) ||
-        db.prepare('SELECT 1 FROM market_listings WHERE character_id = ? LIMIT 1').get(charId) ||
-        db.prepare('SELECT 1 FROM auctions WHERE character_id = ? LIMIT 1').get(charId);
-
-      if (deleteOrphans && !inUse) {
-        db.prepare('DELETE FROM wishlist WHERE character_id = ?').run(charId);
-        db.prepare('DELETE FROM characters WHERE id = ?').run(charId);
-        removedChars += 1;
-      } else {
-        db.prepare('UPDATE characters SET primary_anime_id = NULL, primary_role = NULL WHERE id = ?').run(charId);
-      }
-    }
-
     db.prepare('DELETE FROM anilist_imports WHERE media_id = ?').run(id);
+  });
+  await tick();
+
+  const getChar = db.prepare(`
+    SELECT c.id, c.name_full, c.name_native,
+           COALESCE(a.title_english, a.title_romaji, a.title_native, '') AS old_title
+    FROM characters c LEFT JOIN anime a ON a.id = c.primary_anime_id
+    WHERE c.id = ?
+  `);
+  const nextAppStmt = db.prepare(`
+    SELECT ap.anime_id, ap.role,
+           COALESCE(a.title_english, a.title_romaji, a.title_native, '') AS title
+    FROM appearances ap
+    JOIN anime a ON a.id = ap.anime_id
+    WHERE ap.character_id = ? AND ap.anime_id <> ?
+    ORDER BY CASE ap.role WHEN 'MAIN' THEN 0 WHEN 'SUPPORTING' THEN 1 ELSE 2 END, a.popularity DESC
+    LIMIT 1
+  `);
+  const setPrimary = db.prepare('UPDATE characters SET primary_anime_id = ?, primary_role = ? WHERE id = ?');
+  const clearPrimary = db.prepare('UPDATE characters SET primary_anime_id = NULL, primary_role = NULL WHERE id = ?');
+  const findRoster = db.prepare('SELECT 1 FROM roster WHERE character_id = ? LIMIT 1');
+  const findList = db.prepare('SELECT 1 FROM market_listings WHERE character_id = ? LIMIT 1');
+  const findAuction = db.prepare('SELECT 1 FROM auctions WHERE character_id = ? LIMIT 1');
+  const delWish = db.prepare('DELETE FROM wishlist WHERE character_id = ?');
+  const delChar = db.prepare('DELETE FROM characters WHERE id = ?');
+  // character_fts is contentless (content=''), so rows are removed by replaying
+  // the original values and re-added with the new anime title.
+  const ftsDelete = db.prepare(
+    "INSERT INTO character_fts(character_fts, rowid, name_full, name_native, anime_title) VALUES('delete', ?, ?, ?, ?)"
+  );
+  const ftsInsert = db.prepare(
+    'INSERT INTO character_fts (rowid, name_full, name_native, anime_title) VALUES (?, ?, ?, ?)'
+  );
+  let ftsDirty = false;
+
+  const CHUNK = 30;
+  for (let index = 0; index < affected.length; index += CHUNK) {
+    const slice = affected.slice(index, index + CHUNK);
+    task.phase = `characters ${Math.min(index + CHUNK, affected.length)}/${affected.length}`;
+    tx(() => {
+      for (const charId of slice) {
+        const row = getChar.get(charId);
+        if (!row) { task.processed += 1; continue; }
+        const name = row.name_full || '';
+        const native = row.name_native || '';
+        // Exclude the title being removed: its own appearance rows still exist
+        // here, and characters.primary_anime_id has an FK to anime(id).
+        const next = nextAppStmt.get(charId, id);
+
+        if (next) {
+          setPrimary.run(next.anime_id, next.role, charId);
+          try {
+            ftsDelete.run(charId, name, native, row.old_title || '');
+            ftsInsert.run(charId, name, native, next.title || '');
+          } catch (_) { ftsDirty = true; }
+          task.repointed += 1;
+          task.processed += 1;
+          continue;
+        }
+
+        try {
+          ftsDelete.run(charId, name, native, row.old_title || '');
+        } catch (_) { ftsDirty = true; }
+
+        const inUse =
+          findRoster.get(charId) || findList.get(charId) || findAuction.get(charId);
+
+        if (deleteOrphans && !inUse) {
+          delWish.run(charId);
+          delChar.run(charId);
+          task.removedChars += 1;
+        } else {
+          clearPrimary.run(charId);
+          try {
+            ftsInsert.run(charId, name, native, '');
+          } catch (_) { ftsDirty = true; }
+        }
+        task.processed += 1;
+      }
+    });
+    await tick();
+  }
+
+  task.phase = 'removing title';
+  await tick();
+  tx(() => {
     db.prepare('DELETE FROM anime WHERE id = ?').run(id);
   });
+  await tick();
 
-  anilist.rebuildFts();
-  game.refreshPools();
-  const title = existing.title_english || existing.title_romaji || `#${id}`;
-  live.pushEvent('moderation', { message: `Removed media "${title}" (${removedChars} orphan chars deleted, ${repointed} re-pointed).` });
-  return { removed: true, id, title, removedChars, repointed };
+  // Only reindex/refresh when something actually changed, and only after the
+  // title is already gone so the UI never waits on the heavy point.
+  if (ftsDirty) {
+    task.phase = 'reindexing search';
+    await tick();
+    anilist.rebuildFts();
+  }
+  if (task.removedChars > 0) {
+    task.phase = 'rebuilding pools';
+    await tick();
+    game.refreshPools();
+  }
+
+  task.status = 'done';
+  task.phase = 'done';
+  task.processed = task.total;
+  task.finishedAt = now();
+  live.pushEvent('moderation', {
+    message: `Removed media "${task.title}" (${task.removedChars} orphan chars deleted, ${task.repointed} re-pointed).`
+  });
+  live.broadcast('removal', { id: task.id, status: task.status, title: task.title });
 }
 
 function listCharacters({ q = '', rarity = '', page = 1, limit = 30 } = {}) {
@@ -1372,6 +1504,7 @@ module.exports = {
   deleteChatAdmin,
   listMedia,
   removeMedia,
+  listMediaRemovals,
   listCharacters,
   updateCharacter,
   deleteCharacter,

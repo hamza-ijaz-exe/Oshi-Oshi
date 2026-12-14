@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const crypto = require('crypto');
 const express = require('express');
@@ -106,7 +106,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v84';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v85';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -369,8 +369,15 @@ router.get('/moderation/media', (req, res) => {
   }));
 });
 
+// Removal runs in the background: answer straight away and let the console poll
+// progress instead of holding the request (and the whole event loop) open.
+router.get('/moderation/media/removals', (req, res) => {
+  res.json({ removals: moderation.listMediaRemovals() });
+});
+
 router.delete('/moderation/media/:id', route((req, res) => {
-  res.json(moderation.removeMedia(Number(req.params.id), { deleteOrphans: req.query.orphans !== '0' }));
+  const result = moderation.removeMedia(Number(req.params.id), { deleteOrphans: req.query.orphans !== '0' });
+  res.status(202).json(result);
 }));
 
 router.get('/moderation/characters', (req, res) => {
@@ -511,6 +518,21 @@ router.post('/auth/logout', (req, res) => {
 router.get('/auth/me', (req, res) => {
   res.json({ user: auth.publicUser(currentUser(req)) });
 });
+
+// Presence heartbeat. Players who are idle (or looking at one page) make no
+// other requests, so without this they silently dropped out of the online list.
+// `?bye=1` is the last thing a shell does while closing, which clears the dot
+// immediately instead of waiting out the TTL.
+router.get('/ping', route((req, res) => {
+  if (req.query.bye === '1') {
+    const leaving = currentUser(req);
+    if (leaving) live.dropPresence(leaving.id);
+    res.json({ ok: true, bye: true, serverTime: now() });
+    return;
+  }
+  live.recordPresence(req, currentUser(req));
+  res.json({ ok: true, serverTime: now() });
+}));
 
 router.get('/bootstrap', (req, res) => {
   const data = game.getBootstrap(req.user.id);

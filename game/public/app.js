@@ -12,6 +12,7 @@ const state = {
   dashboard: null,
   summon: null,
   summonKind: 'ken',
+  summonBannerId: null,
   search: { q: '', page: 1, rarity: '', result: null },
   import: { q: '', page: 1, pages: 1, rows: [], total: 0 },
   importJob: null,
@@ -34,6 +35,8 @@ const state = {
   announceUnread: 0,
   chatUnread: 0,
   socialPoll: null,
+  pingTimer: null,
+  pingBound: false,
   announcements: { list: [], unread: 0, filter: 'all', latestId: 0 },
   chat: {
     messages: [], system: [], latestId: 0, hasMore: false, online: 0,
@@ -1401,6 +1404,7 @@ function enterApp(payload) {
   updateChrome();
   loadBootstrap().catch(() => {});
   startSocialPoll();
+  startPresencePing();
   setView('dashboard', { navKey: 'dashboard' });
 }
 
@@ -1411,6 +1415,7 @@ function loseSession(message = 'Session ended. Sign in again.') {
   state.viewRequest += 1;
   stopChatPoll();
   stopSocialPoll();
+  stopPresencePing();
   closeModal();
   showLogin(message);
 }
@@ -1542,7 +1547,10 @@ async function renderView(view, request) {
     const summon = await api('/summon');
     if (request !== state.viewRequest) return;
     state.summon = summon;
-    if (!summon.banners?.some((banner) => banner.kind === state.summonKind)) {
+    // Both live banners are `ken` now, so selection must be by banner id —
+    // picking by kind always resolved to the first one and rendered it twice.
+    if (!summon.banners?.some((banner) => banner.id === state.summonBannerId)) {
+      state.summonBannerId = summon.banners?.[0]?.id ?? null;
       state.summonKind = summon.banners?.[0]?.kind || 'ken';
     }
     if (view === 'standard') renderStandard();
@@ -2813,17 +2821,18 @@ function renderSummon() {
     $('#main').innerHTML = '<div class="empty"><strong>No featured banners available.</strong>The scheduler will open the next protocol shortly.</div>';
     return;
   }
-  const banner = banners.find((item) => item.kind === state.summonKind) || banners[0];
+  const banner = banners.find((item) => item.id === state.summonBannerId) || banners[0];
   const hardLimit = Number(banner.pity?.hardPity || 90);
   const kindButtons = banners.map((item, index) => {
-    const active = item.kind === banner.kind;
+    const active = item.id === banner.id;
     const itemCost = item.cost || { single: 1, ten: 10 };
     const itemCurrency = item.kind === 'ken' ? 'ken' : 'yen';
     const unit = item.featured?.[0]?.name || 'CLASSIFIED';
     const name = item.title.split('//')[0].trim() || 'Featured Summon';
-    return `<button type="button" class="summon-kind-btn sum-${attr(itemCurrency)} ${active ? 'active' : ''}" style="--i:${index}" data-action="summon-kind" data-kind="${attr(item.kind)}" aria-pressed="${active}">
+    const slotLabel = item.slot === 2 ? 'SLOT 2' : 'SLOT 1';
+    return `<button type="button" class="summon-kind-btn sum-${attr(itemCurrency)} ${active ? 'active' : ''}" style="--i:${index}" data-action="summon-switch" data-id="${attr(item.id)}" aria-pressed="${active}">
       <span class="summon-kind-icon">${icon('star')}</span>
-      <span class="summon-kind-copy"><small>${itemCurrency === 'yen' ? 'YEN STANDARD' : 'KEN STANDARD'} // FEATURING ${esc(unit)}</small><strong>${esc(name)}</strong></span>
+      <span class="summon-kind-copy"><small>${slotLabel} // ${itemCurrency === 'yen' ? 'YEN STANDARD' : 'KEN STANDARD'} // FEATURING ${esc(unit)}</small><strong>${esc(name)}</strong></span>
       <span class="summon-kind-cost">${currencyExact(itemCost.single, itemCurrency)}<i>/</i>${currencyExact(itemCost.ten, itemCurrency)}</span>
     </button>`;
   }).join('');
@@ -5321,6 +5330,10 @@ async function handleAction(button) {
       renderDashChart();
       return;
     }
+    if (action === 'shell-quit') {
+      window.oshiShell?.quit?.();
+      return;
+    }
     if (action === 'logout') {
       await api('/auth/logout', { method: 'POST' }).catch(() => {});
       state.token = null;
@@ -5465,8 +5478,10 @@ async function handleAction(button) {
       state.search.page = Math.max(1, Number(button.dataset.page) || 1);
       return loadSearch();
     }
-    if (action === 'summon-kind') {
-      state.summonKind = button.dataset.kind || 'ken';
+    if (action === 'summon-switch') {
+      state.summonBannerId = Number(button.dataset.id) || null;
+      const picked = (state.summon?.banners || []).find((entry) => entry.id === state.summonBannerId);
+      if (picked) state.summonKind = picked.kind;
       return renderSummon();
     }
     if (action === 'summon-tier') {
@@ -6288,9 +6303,49 @@ function startUpdateWatch() {
   window.addEventListener('focus', checkForUpdate);
 }
 
+// ===== Presence heartbeat =====
+// Online state on the moderation console is driven by this ping: idle players
+// make no other API calls, so without it an open tab would drop offline.
+function beatPresence() {
+  if (!state.token) return;
+  api('/ping').catch(() => {});
+}
+
+function startPresencePing() {
+  if (!state.pingTimer) state.pingTimer = setInterval(beatPresence, 10000);
+  if (!state.pingBound) {
+    state.pingBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      beatPresence();
+      if (state.token) checkForUpdate();
+    });
+  }
+  beatPresence();
+}
+
+function stopPresencePing() {
+  if (!state.pingTimer) return;
+  clearInterval(state.pingTimer);
+  state.pingTimer = null;
+}
+
+// Called by the desktop shell before it exits (and Android onDestroy), so the
+// moderator sees the player drop immediately instead of after the TTL.
+window.oshiLeave = async () => {
+  if (!state.token) return;
+  try {
+    await api('/ping?bye=1');
+  } catch (_) {
+    /* best effort */
+  }
+};
+
 async function init() {
   hydrateIcons();
   bindEvents();
+  // Quit control only exists inside the desktop shell.
+  if (window.oshiShell?.quit) $('#top-quit')?.classList.remove('hidden');
   updateAuthMode();
   startTicker();
   await loadSpotlight();

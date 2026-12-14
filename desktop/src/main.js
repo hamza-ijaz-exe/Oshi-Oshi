@@ -236,6 +236,28 @@ ipcMain.handle('shell:toggle-fullscreen', () => {
 });
 
 ipcMain.handle('shell:fullscreen-state', () => Boolean(mainWindow && mainWindow.isFullScreen()));
+
+// Best-effort presence drop so the moderation console drops the "online" dot
+// immediately on close instead of waiting for the server-side TTL.
+function notifyLeave() {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve();
+  try {
+    return mainWindow.webContents.executeJavaScript(
+      'window.oshiLeave && window.oshiLeave()'
+    ).catch(() => {});
+  } catch (_) {
+    return Promise.resolve();
+  }
+}
+
+// Topbar ✕ button: mark as a deliberate quit (skips the confirm dialog) and
+// tell the page to drop its online presence before the window goes away.
+ipcMain.handle('shell:quit', async () => {
+  await notifyLeave();
+  app.isQuitting = true;
+  app.quit();
+  return true;
+});
 ipcMain.handle('shell:version', () => latestVersion);
 ipcMain.handle('shell:config', () => ({ appUrl: config.appUrl, allowDevTools: Boolean(config.allowDevTools) }));
 
@@ -304,7 +326,7 @@ if (!gotLock) {
     app.on('browser-window-focus', pollServerVersion);
   });
 
-  app.on('before-quit', () => { app.isQuitting = true; });
+  app.on('before-quit', () => { notifyLeave(); app.isQuitting = true; });
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });

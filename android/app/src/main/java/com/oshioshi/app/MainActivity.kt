@@ -110,6 +110,12 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(updatePoller)
+        // Ask the page to drop our "online" presence before the WebView goes
+        // away — otherwise the moderation console waits out the server TTL.
+        try {
+            webView.evaluateJavascript("window.oshiLeave && window.oshiLeave()", null)
+        } catch (_: Throwable) {
+        }
         try {
             webView.destroy()
         } catch (_: Exception) {

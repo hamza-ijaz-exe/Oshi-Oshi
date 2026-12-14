@@ -37,7 +37,10 @@ function createSession(userId) {
 
 function deleteSession(token) {
   if (!token) return;
+  const row = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(tokenHash(token));
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token));
+  // Signing out must drop the presence dot immediately.
+  if (row) live.dropPresence(row.user_id);
 }
 
 function revokeUserSessions(userId) {
