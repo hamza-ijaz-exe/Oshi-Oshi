@@ -120,11 +120,14 @@ app.use('/api', (req, res) => {
 });
 app.use(express.static(PUBLIC_DIR, {
   extensions: ['html'],
-  maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0,
+  etag: true,
+  lastModified: true,
   setHeaders: (res, filePath) => {
-    if (filePath.endsWith('sw.js') || filePath.endsWith('index.html')) {
-      res.setHeader('Cache-Control', 'no-cache');
-    }
+    // Always revalidate: the desktop and Android shells keep a persistent HTTP
+    // cache, so a long max-age pins stale JS/CSS/HTML for up to an hour after a
+    // deploy and makes "just update the server" look like it did nothing.
+    // Revalidation is cheap (304) and a deploy is picked up on the next launch.
+    res.setHeader('Cache-Control', 'no-cache');
     // Chrome needs the manifest served as JSON, not octet-stream.
     if (filePath.endsWith('.webmanifest')) {
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');

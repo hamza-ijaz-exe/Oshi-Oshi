@@ -70,9 +70,14 @@ function attachAppHeaders() {
 
 function clearShellCaches(ses) {
   // The service worker would pin stale assets and defeat live updates; the
-  // native shell manages its own cache instead. Cookies/localStorage survive so
-  // nobody gets logged out.
-  ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }).catch(() => {});
+  // native shell manages its own cache instead. Also drop the HTTP disk cache:
+  // older servers sent max-age=1h for JS/CSS, so a client could keep running
+  // stale UI for an hour after a deploy even on a fresh launch.
+  // Cookies/localStorage survive so nobody gets logged out.
+  return Promise.allSettled([
+    ses.clearCache(),
+    ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] })
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -109,9 +114,9 @@ async function pollServerVersion() {
 // ---------------------------------------------------------------------------
 // Windows
 // ---------------------------------------------------------------------------
-function createMainWindow() {
+async function createMainWindow() {
   const ses = attachAppHeaders();
-  clearShellCaches(ses);
+  await clearShellCaches(ses);
 
   mainWindow = new BrowserWindow({
     show: false,
