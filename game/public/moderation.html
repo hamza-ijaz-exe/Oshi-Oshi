@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Orbitron:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/moderation.css?v=88">
+  <link rel="stylesheet" href="/moderation.css?v=89">
 </head>
 <body>
   <svg class="svg-defs" aria-hidden="true">
@@ -19,6 +19,7 @@
     <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-6a8 8 0 0 1 8-9h2a8 8 0 0 1 8 4z"/><path d="M8 11h8M8 15h5"/></symbol>
     <symbol id="icon-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></symbol>
     <symbol id="icon-spark" viewBox="0 0 24 24"><path d="m12 2 1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8z"/></symbol>
+    <symbol id="icon-drop" viewBox="0 0 24 24"><path d="M12 3s6 6.4 6 10.5A6 6 0 0 1 6 13.5C6 9.4 12 3 12 3z"/><path d="M9.5 14.5a2.5 2.5 0 0 0 2.5 2.5"/></symbol>
     <symbol id="icon-yen" viewBox="0 0 24 24"><path d="m7 4 5 7 5-7M12 11v9M8 13h8M8 17h8"/></symbol>
     <symbol id="icon-database" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
     <symbol id="icon-sliders" viewBox="0 0 24 24"><path d="M4 8h16M4 16h16"/><circle cx="9" cy="8" r="2.5"/><circle cx="15" cy="16" r="2.5"/></symbol>
@@ -86,6 +87,7 @@
         <button class="mod-link" data-section="banners"><svg class="icon"><use href="#icon-bolt"></use></svg><span>Banners &amp; Pity</span></button>
         <button class="mod-link" data-section="economy"><svg class="icon"><use href="#icon-yen"></use></svg><span>Economy &amp; Matches</span></button>
         <button class="mod-link" data-section="monitor"><svg class="icon"><use href="#icon-search"></use></svg><span>Watch &amp; Monitor</span></button>
+        <button class="mod-link" data-section="drops"><svg class="icon"><use href="#icon-drop"></use></svg><span>Character Drops</span></button>
         <button class="mod-link" data-section="database"><svg class="icon"><use href="#icon-database"></use></svg><span>Database</span></button>
         <button class="mod-link" data-section="server"><svg class="icon"><use href="#icon-sliders"></use></svg><span>Server Controls</span></button>
         <button class="mod-link" data-section="logs"><svg class="icon"><use href="#icon-terminal"></use></svg><span>Logs</span></button>
@@ -117,6 +119,6 @@
 
   <div id="mod-toast-root" class="mod-toast-root" aria-live="polite"></div>
   <div id="modal-root"></div>
-  <script src="/moderation.js?v=88" defer></script>
+  <script src="/moderation.js?v=89" defer></script>
 </body>
 </html>

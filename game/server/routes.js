@@ -25,6 +25,7 @@ const announcements = require('./announcements');
 const chat = require('./chat');
 const moderation = require('./moderation');
 const live = require('./live');
+const drops = require('./drops');
 
 const router = express.Router();
 const authBuckets = new Map();
@@ -106,7 +107,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v88';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v89';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -495,6 +496,17 @@ router.post('/moderation/db/wipe', route((req, res) => {
   res.json(moderation.wipeDatabase(String(req.body?.scope || '')));
 }));
 
+// --- live character drops (Karuta-style) ---
+router.get('/moderation/drops', (req, res) => res.json(drops.adminState()));
+
+router.patch('/moderation/drops/settings', route((req, res) => {
+  res.json(drops.updateSettings(req.body || {}));
+}));
+
+router.post('/moderation/drops', route((req, res) => {
+  res.json(drops.spawnDrop({ characterId: Number(req.body?.characterId) || 0 }));
+}));
+
 // --- server settings ---
 router.get('/moderation/settings', (req, res) => res.json(moderation.getSettings()));
 
@@ -503,6 +515,18 @@ router.patch('/moderation/settings', route((req, res) => {
 }));
 
 router.use(auth.requireAuth);
+
+// --- live character drops: state poll + first-claim ---
+router.get('/drops/state', (req, res) => {
+  res.json(drops.getState(req.user.id));
+});
+
+router.post('/drops/claim', route((req, res) => {
+  if (!rateLimit(commandBuckets, `drop:${req.user.id}`, 40, 60 * 1000)) {
+    return res.status(429).json({ error: 'Slow down - drop claims are limited to 40 per minute.', code: 'COOLDOWN' });
+  }
+  res.json(drops.claim(req.user.id, Number(req.body?.dropId)));
+}));
 
 router.post('/auth/logout', (req, res) => {
   auth.deleteSession(req.authToken);

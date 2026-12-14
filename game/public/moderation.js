@@ -25,6 +25,7 @@ const state = {
   banners: null,
   economy: null,
   monitor: null,
+  drops: null,
   db: null,
   settings: null,
   logs: { logs: [], events: [] },
@@ -41,6 +42,7 @@ const SECTIONS = {
   banners: ['SUMMON PROTOCOL', 'Banners & Pity'],
   economy: ['MARKET & MATCHES', 'Economy & Matches'],
   monitor: ['EYES ON SERVER', 'Watch & Monitor'],
+  drops: ['CHARACTER DROPS', 'Live Drops'],
   database: ['PERSISTENCE LAYER', 'Database'],
   server: ['HOST CONFIGURATION', 'Server Controls'],
   logs: ['DIAGNOSTICS', 'Logs']
@@ -303,6 +305,7 @@ async function loadSection(section) {
     else if (section === 'banners') await loadBanners();
     else if (section === 'economy') await loadEconomy();
     else if (section === 'monitor') await loadMonitor();
+    else if (section === 'drops') await loadDrops();
     else if (section === 'database') await loadDb();
     else if (section === 'server') await loadSettings();
     else if (section === 'logs') await loadLogs();
@@ -1061,9 +1064,9 @@ function renderCatalog() {
 }
 
 // ===== character picker (type a name, pick from live results) =====
-function characterPickerHtml(id) {
+function characterPickerHtml(id, label = 'FEATURED CHARACTER — TYPE TO SEARCH') {
   return `
-    <label class="field"><span>FEATURED CHARACTER — TYPE TO SEARCH</span>
+    <label class="field"><span>${esc(label)}</span>
       <input class="input" id="${id}" autocomplete="off" placeholder="e.g. Frieren, Gojo, Lelouch…">
       <input type="hidden" name="characterId" id="${id}-id" value="">
       <div class="char-pick-list" id="${id}-list"></div>
@@ -1438,6 +1441,85 @@ function renderMonitorLive() {
 }
 
 // ===== database =====
+// ===== character drops (Karuta-style live event) =====
+async function loadDrops() {
+  const data = await api('/moderation/drops');
+  state.drops = data;
+  renderDropsAdmin();
+}
+
+function renderDropsAdmin() {
+  const d = state.drops;
+  if (!d) return;
+  const s = d.settings;
+  const stats = d.stats || {};
+  const history = d.history || [];
+  const nextIn = Math.max(0, Math.round(((d.nextSpawnAt || 0) - (d.serverTime || Date.now())) / 1000));
+  const claimRate = stats.total ? Math.round(((stats.claimed || 0) / stats.total) * 100) : 0;
+
+  $('#mod-main').innerHTML = `
+    <div class="grid grid-4">
+      <div class="metric"><div class="metric-label"><span>Live drops</span><span>ACTIVE</span></div><div class="metric-value">${num(stats.active || 0)}</div><div class="metric-sub">NEXT IN ${nextIn}S</div></div>
+      <div class="metric is-good"><div class="metric-label"><span>Claimed</span><span>WON</span></div><div class="metric-value">${num(stats.claimed || 0)}</div><div class="metric-sub">${claimRate}% CLAIM RATE</div></div>
+      <div class="metric"><div class="metric-label"><span>Expired</span><span>MISSED</span></div><div class="metric-value">${num(stats.expired || 0)}</div><div class="metric-sub">${num(s.claimSec)}S CLAIM WINDOW</div></div>
+      <div class="metric"><div class="metric-label"><span>Interval</span><span>GAP</span></div><div class="metric-value">${num(s.minGapSec)}-${num(s.maxGapSec)}s</div><div class="metric-sub">${s.enabled ? 'AUTO DROPS ON' : 'AUTO DROPS PAUSED'}</div></div>
+    </div>
+
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Drop settings</h3><span class="chip ${s.enabled ? 'green' : ''}">${s.enabled ? 'RUNNING' : 'PAUSED'}</span></div>
+        <div class="panel-body stack">
+          <div class="row-between">
+            <div><strong>Automatic drops</strong><div class="cell-sub">Spawn a character while at least one player is online.</div></div>
+            <select class="input" id="drops-enabled" style="width:auto"><option value="1" ${s.enabled ? 'selected' : ''}>ON</option><option value="0" ${s.enabled ? '' : 'selected'}>OFF</option></select>
+          </div>
+          <div class="grid grid-3">
+            <label class="field"><span>MIN GAP (SEC)</span><input class="input" id="drops-min" type="number" min="1" max="3600" value="${num(s.minGapSec)}"></label>
+            <label class="field"><span>MAX GAP (SEC)</span><input class="input" id="drops-max" type="number" min="1" max="3600" value="${num(s.maxGapSec)}"></label>
+            <label class="field"><span>CLAIM WINDOW (SEC)</span><input class="input" id="drops-claim" type="number" min="3" max="120" value="${num(s.claimSec)}"></label>
+          </div>
+          <label class="field"><span>PLAYER CLAIM COOLDOWN (SEC, 0 = NONE)</span><input class="input" id="drops-cooldown" type="number" min="0" max="3600" value="${num(s.playerCooldownSec)}"></label>
+          <div class="grid grid-4">
+            <label class="field"><span>COMMON %</span><input class="input" id="drops-common" type="number" step="0.01" min="0" max="100" value="${num(s.chances.Common)}"></label>
+            <label class="field"><span>RARE %</span><input class="input" id="drops-rare" type="number" step="0.01" min="0" max="100" value="${num(s.chances.Rare)}"></label>
+            <label class="field"><span>EPIC %</span><input class="input" id="drops-epic" type="number" step="0.01" min="0" max="100" value="${num(s.chances.Epic)}"></label>
+            <label class="field"><span>LEGENDARY %</span><input class="input" id="drops-legendary" type="number" step="0.01" min="0" max="100" value="${num(s.chances.Legendary)}"></label>
+          </div>
+          <p class="cell-sub">Chances must total 100% and are rolled fresh for every drop. The gap is the random delay between drops; the claim window is how long each drop stays grabbable.</p>
+          <div class="row">
+            <button class="btn btn-primary" data-act="save-drops">SAVE DROP SETTINGS</button>
+            <button class="btn btn-ghost" data-act="refresh-drops">REFRESH</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>Drop a character now</h3><span class="chip gold">MANUAL</span></div>
+        <div class="panel-body stack">
+          <p class="cell-sub">Spawns immediately for every connected player, even when automatic drops are paused. It also resets the next automatic drop timer.</p>
+          ${characterPickerHtml('pick-drop', 'DROP CHARACTER — TYPE TO SEARCH')}
+          <button class="btn btn-gold" data-act="drop-now">DROP CHARACTER NOW</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h3>Drop history</h3><span class="chip">${num(history.length)} ROWS</span></div>
+      <div class="table-wrap"><table class="mod-table">
+        <thead><tr><th>Character</th><th>Rarity</th><th>Status</th><th>Picked by</th><th>When</th></tr></thead>
+        <tbody>${history.length ? history.map((row) => `
+          <tr>
+            <td><div class="cell-main"><div><strong>${esc(row.name)}</strong><div class="cell-sub">#${num(row.characterId)}</div></div></div></td>
+            <td><span class="tag ${esc(row.rarity)}">${esc(row.rarity)}</span></td>
+            <td>${row.status === 'active' ? '<span class="chip cyan">LIVE</span>' : row.status === 'claimed' ? '<span class="chip green">CLAIMED</span>' : '<span class="chip">EXPIRED</span>'}</td>
+            <td class="cell-sub">${row.pickedBy ? esc(row.pickedBy.displayName || row.pickedBy.username) : '—'}</td>
+            <td class="cell-sub">${timeAgo(row.createdAt)}</td>
+          </tr>`).join('') : '<tr><td colspan="5"><div class="empty">No drops yet.</div></td></tr>'}</tbody>
+      </table></div>
+    </div>`;
+  wireCharacterPicker('pick-drop');
+}
+
 async function loadDb() {
   const data = await api('/moderation/db');
   state.db = data;
@@ -1601,6 +1683,34 @@ async function handleAction(action, button) {
   const userId = d?.player?.id;
 
   switch (action) {
+    case 'refresh-drops':
+      return loadDrops();
+
+    case 'save-drops': {
+      const body = {
+        enabled: $('#drops-enabled').value === '1',
+        minGapSec: Number($('#drops-min').value),
+        maxGapSec: Number($('#drops-max').value),
+        claimSec: Number($('#drops-claim').value),
+        playerCooldownSec: Number($('#drops-cooldown').value),
+        chances: {
+          Common: Number($('#drops-common').value),
+          Rare: Number($('#drops-rare').value),
+          Epic: Number($('#drops-epic').value),
+          Legendary: Number($('#drops-legendary').value)
+        }
+      };
+      await run('Drop settings saved.', () => api('/moderation/drops/settings', { method: 'PATCH', body }));
+      return loadDrops();
+    }
+
+    case 'drop-now': {
+      const characterId = Number($('#pick-drop-id')?.value);
+      if (!characterId) { toast('Pick a character from the suggestions first.', 'error'); return; }
+      await run('Character dropped for every player.', () => api('/moderation/drops', { method: 'POST', body: { characterId } }));
+      return loadDrops();
+    }
+
     case 'rotate-banners':
       await run('Banners rotated.', () => api('/moderation/banners/rotate', { method: 'POST', body: {} }));
       return refresh();

@@ -523,6 +523,20 @@ function initDB() {
       value TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS character_drops (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      character_id INTEGER NOT NULL,
+      rarity TEXT NOT NULL DEFAULT 'Common',
+      status TEXT NOT NULL DEFAULT 'active',
+      picked_by INTEGER,
+      picked_at INTEGER,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      FOREIGN KEY (character_id) REFERENCES characters(id),
+      FOREIGN KEY (picked_by) REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_character_drops_status ON character_drops(status, expires_at);
+
     CREATE TABLE IF NOT EXISTS collections (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id TEXT NOT NULL,

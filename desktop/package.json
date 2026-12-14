@@ -1,7 +1,7 @@
 {
   "name": "oshi-oshi",
   "productName": "Oshi Oshi",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Oshi Oshi — anime character collection game (desktop shell)",
   "main": "src/main.js",
   "author": "hamza-ijaz-exe",

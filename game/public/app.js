@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const state = {
   token: null,
@@ -25,6 +25,10 @@ const state = {
   auctions: { data: null, slot: 1 },
   market: { data: null, tab: 'browse', q: '', rarity: '', sort: 'ending', sell: { ids: new Set(), q: '', hours: 24, ask: { yen: '', en: '', ken: '' } } },
   work: null,
+  drops: null,
+  dropsTimer: null,
+  dropsSig: '',
+  dropsSeen: new Set(),
   guess: null,
   guessResult: null,
   viewRequest: 0,
@@ -1498,6 +1502,7 @@ async function setView(view, options = {}) {
   state.navKey = options.navKey || view;
   document.body.classList.toggle('view-chat', view === 'chat');
   if (view !== 'chat') stopChatPoll();
+  if (view !== 'drops') stopDropsPoll();
   if (options.filter) state.roster.filter = options.filter;
   updateNav();
   const request = ++state.viewRequest;
@@ -1607,6 +1612,13 @@ async function renderView(view, request) {
     if (request !== state.viewRequest) return;
     state.work = earnData;
     renderArcade();
+  } else if (view === 'drops') {
+    const data = await api('/drops/state');
+    if (request !== state.viewRequest) return;
+    state.drops = data;
+    state.dropsSig = dropsSignature(data.drops);
+    renderDrops();
+    startDropsPoll();
   } else if (view === 'guess') {
     const earnData = await api('/earn');
     if (request !== state.viewRequest) return;
@@ -4070,6 +4082,24 @@ function renderArcade() {
         <div><p class="eyebrow">ARCADE // NODE 09</p><h2>Arcade &amp; Mini-Games</h2><p class="arc-sub">Test your reflexes, gamble yen, decrypt trivia.</p></div>
         <span class="chip">4 MODULES ONLINE</span>
       </div>
+      <article class="arc-card arc-drops-banner" data-action="drops-open" role="button" tabindex="0" aria-label="Open Character Drops">
+        <span class="arc-glow"></span>
+        <div class="drop-banner-art" aria-hidden="true">
+          <span class="drop-orb o1"></span>
+          <span class="drop-orb o2"></span>
+          <span class="drop-orb o3"></span>
+          <span class="drop-banner-glyph">${icon('star')}</span>
+        </div>
+        <div class="arc-copy drop-banner-copy">
+          <p class="eyebrow">LIVE EVENT // KARUTA</p>
+          <h3>Character Drops</h3>
+          <p>Characters fall every 5–15 seconds. Each one stays for 10 seconds — the first player to claim it keeps it forever.</p>
+        </div>
+        <button class="btn btn-primary drop-enter" data-action="drops-open">
+          <span class="drop-enter-ring" aria-hidden="true"></span>
+          ${icon('spark')} ENTER DROPS
+        </button>
+      </article>
       <div class="arc-deck">
         <article class="arc-card arc-trivia">
           <span class="arc-glow"></span>
@@ -4101,6 +4131,175 @@ function renderArcade() {
       </div>
     </div>`;
   hydrateIcons($('#main'));
+}
+
+// ===== Character Drops (Karuta-style live event) =====
+function stopDropsPoll() {
+  if (state.dropsTimer) {
+    clearInterval(state.dropsTimer);
+    state.dropsTimer = null;
+  }
+}
+
+function dropsSignature(drops) {
+  return (drops || []).map((drop) => `${drop.id}:${drop.status}:${drop.pickedBy ? drop.pickedBy.id : 0}`).join('|');
+}
+
+async function refreshDrops() {
+  try {
+    const data = await api('/drops/state');
+    if (state.view !== 'drops') return;
+    state.drops = data;
+    state.dropsSig = dropsSignature(data.drops);
+    renderDrops();
+  } catch (_) {
+    /* transient: the poll retries */
+  }
+}
+
+function startDropsPoll() {
+  if (state.dropsTimer) return;
+  state.dropsTimer = setInterval(async () => {
+    if (state.view !== 'drops') { stopDropsPoll(); return; }
+    try {
+      const data = await api('/drops/state');
+      if (state.view !== 'drops') return;
+      const changed = dropsSignature(data.drops) !== state.dropsSig;
+      state.drops = data;
+      if (changed) {
+        state.dropsSig = dropsSignature(data.drops);
+        renderDrops();
+      } else {
+        paintDropsClocks();
+      }
+    } catch (_) {
+      /* keep polling through blips */
+    }
+  }, 1000);
+}
+
+function dropCountdown(drop) {
+  return Math.max(0, Number(drop.expiresAt) - serverNow());
+}
+
+function dropPercent(drop) {
+  const span = Math.max(1, Number(drop.expiresAt) - Number(drop.createdAt));
+  return Math.max(0, Math.min(100, (dropCountdown(drop) / span) * 100));
+}
+
+function dropCard(drop, index) {
+  const active = drop.status === 'active';
+  const claimed = drop.status === 'claimed';
+  const expired = drop.status === 'expired';
+  const fresh = state.dropsSeen ? !state.dropsSeen.has(drop.id) : false;
+
+  let cta;
+  if (active) {
+    cta = `<div class="drop-timer"><span data-timer="${attr(drop.expiresAt)}" data-created="${attr(drop.createdAt)}" style="width:${dropPercent(drop).toFixed(1)}%"></span></div>
+      <button class="btn btn-primary btn-sm drop-claim" data-action="drop-claim" data-id="${attr(drop.id)}">CLAIM</button>`;
+  } else if (claimed) {
+    cta = `<span class="drop-result win">${drop.mine ? 'YOU CLAIMED IT' : `CLAIMED BY <b>@${esc(drop.pickedBy?.username || '?')}</b>`}</span>`;
+  } else {
+    cta = '<span class="drop-result miss">MISSED — NOBODY CLAIMED</span>';
+  }
+
+  const who = active
+    ? `<em class="drop-left" data-countdown="${attr(drop.expiresAt)}">${Math.ceil(dropCountdown(drop) / 1000)}s LEFT</em>`
+    : claimed
+      ? `<em class="drop-picker">${esc(drop.pickedBy?.displayName || drop.pickedBy?.username || '')}</em>`
+      : '<em class="drop-picker dim">expired</em>';
+
+  const tone = claimed ? (drop.mine ? ' is-mine' : ' is-won') : expired ? ' is-missed' : '';
+  return `<article class="drop-card r-${attr(String(drop.rarity).toLowerCase())}${active ? ' is-live' : ''}${tone}${fresh ? ' is-new' : ''}" data-drop="${attr(drop.id)}" style="--i:${index}">
+    <div class="drop-art">
+      <img src="${attr(safeImage(drop.image))}" alt="${attr(drop.name)}" loading="lazy">
+      <span class="rarity-tag ${rarityClass(drop.rarity)}">${esc(drop.rarity)}</span>
+    </div>
+    <div class="drop-body">
+      <strong>${esc(drop.name)}</strong>
+      <span class="drop-anime">${esc(drop.anime || 'Unregistered archive')}</span>
+      ${who}
+    </div>
+    <div class="drop-cta">${cta}</div>
+  </article>`;
+}
+
+function renderDrops() {
+  const data = state.drops;
+  if (!data || state.view !== 'drops') return;
+  const feed = document.querySelector('#drop-feed');
+  const fromBottom = feed ? feed.scrollHeight - feed.scrollTop : 0;
+  const drops = data.drops || [];
+  const chances = data.settings?.chances || {};
+  const nextIn = Math.max(0, Math.round(((data.nextSpawnAt || 0) - serverNow()) / 1000));
+  const liveCount = drops.filter((drop) => drop.status === 'active').length;
+
+  $('#main').innerHTML = `
+    <div class="stack drop-page">
+      <div class="drop-head">
+        <button class="btn btn-ghost" data-action="drops-back">${icon('chevron-left')} ARCADE</button>
+        <div class="drop-head-copy">
+          <p class="eyebrow">ARCADE // LIVE DROPS</p>
+          <h2>Character Drops</h2>
+        </div>
+        <div class="drop-head-meta">
+          <span class="chip cyan">${liveCount} LIVE</span>
+          <span class="chip" id="drop-next">NEXT IN ${nextIn}s</span>
+        </div>
+      </div>
+      <div class="drop-rules">First to press <b>CLAIM</b> keeps the character. Every drop vanishes ${data.settings?.claimSec || 10}s after it lands — misses stay in the log.</div>
+      <div class="drop-feed" id="drop-feed">${drops.length
+        ? drops.map((drop, index) => dropCard(drop, index)).join('')
+        : '<div class="empty">No drops yet — the first one is falling shortly.</div>'}</div>
+      <div class="drop-foot">
+        <span>CHANCES // COMMON ${Number(chances.Common ?? 90)}% · RARE ${Number(chances.Rare ?? 8)}% · EPIC ${Number(chances.Epic ?? 1.99)}% · LEGENDARY ${Number(chances.Legendary ?? 0.01)}%</span>
+        <span>FIRST CLAIM WINS · ${data.settings?.claimSec || 10}s WINDOW</span>
+      </div>
+    </div>`;
+
+  if (state.dropsSeen) drops.forEach((drop) => state.dropsSeen.add(drop.id));
+
+  const newFeed = document.querySelector('#drop-feed');
+  if (newFeed) {
+    const nearBottom = fromBottom < 140;
+    newFeed.scrollTop = newFeed.scrollHeight;
+    if (!nearBottom && fromBottom > 0) newFeed.scrollTop = newFeed.scrollHeight - fromBottom;
+  }
+  hydrateIcons($('#main'));
+}
+
+// Cheap per-second refresh that does not re-render the feed (keeps images from
+// flickering): only countdown text, bars and the "next drop" chip move.
+function paintDropsClocks() {
+  if (state.view !== 'drops' || !state.drops) return;
+  const nowMs = serverNow();
+  document.querySelectorAll('[data-countdown]').forEach((element) => {
+    const left = Math.max(0, Number(element.dataset.countdown) - nowMs);
+    element.textContent = `${Math.ceil(left / 1000)}s LEFT`;
+  });
+  document.querySelectorAll('[data-timer]').forEach((element) => {
+    const expiresAt = Number(element.dataset.timer);
+    const createdAt = Number(element.dataset.created || expiresAt - 10000);
+    const span = Math.max(1, expiresAt - createdAt);
+    element.style.width = `${Math.max(0, Math.min(100, ((expiresAt - nowMs) / span) * 100)).toFixed(1)}%`;
+  });
+  const next = document.querySelector('#drop-next');
+  if (next) next.textContent = `NEXT IN ${Math.max(0, Math.round(((state.drops.nextSpawnAt || 0) - nowMs) / 1000))}s`;
+}
+
+async function claimDrop(dropId) {
+  const card = document.querySelector(`.drop-card[data-drop="${dropId}"]`);
+  const button = card?.querySelector('.drop-claim');
+  if (button) { button.disabled = true; button.textContent = '…'; }
+  try {
+    const result = await api('/drops/claim', { method: 'POST', body: { dropId } });
+    toast(`Claimed ${result.drop.name} [${result.drop.rarity}]!`, 'success');
+    if (state.bootstrap) state.bootstrap.rosterCount = (state.bootstrap.rosterCount || 0) + 1;
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    await refreshDrops();
+  }
 }
 
 function renderWork() {
@@ -5322,7 +5521,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=88';
+      window.location.href = '/moderation.html?v=89';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);
@@ -5807,6 +6006,9 @@ async function handleAction(button) {
     }
     if (action === 'gamble-open') return openGamble(button.dataset.game);
     if (action === 'trivia-open') return openTrivia();
+  if (action === 'drops-open') return setView('drops', { navKey: 'arcade' });
+  if (action === 'drops-back') return setView('arcade', { navKey: 'arcade' });
+  if (action === 'drop-claim') return claimDrop(Number(button.dataset.id));
     if (action === 'trivia-start') return startTrivia(button.dataset.difficulty || 'easy');
     if (action === 'trivia-answer') return answerTrivia(button.dataset.token, button.dataset.index);
     if (action === 'reflex-open') return openReflex();

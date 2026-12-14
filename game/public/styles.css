@@ -4002,3 +4002,129 @@ body.shell-desktop .login-screen .mod-entry { right: 102px; }
 .summon-banner-full.sum-slot-2 { --kind: #ffb340; --kind-hi: #ffe1a3; --kind-rgb: 255, 179, 64; --kind-ink: #1c1003; }
 .summon-banner-full.sum-slot-1 .summon-pull-ten small { color: rgba(21, 10, 46, .66); }
 .summon-banner-full.sum-slot-2 .summon-pull-ten small { color: rgba(28, 16, 3, .66); }
+
+/* ===== Character Drops (Karuta-style live event) ===== */
+.arc-drops-banner {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 24px;
+  padding: 24px 28px; cursor: pointer;
+  border-color: rgba(139, 92, 246, .38);
+  background:
+    radial-gradient(520px 220px at 10% 0%, rgba(139, 92, 246, .22), transparent 62%),
+    radial-gradient(460px 240px at 92% 110%, rgba(255, 185, 95, .16), transparent 68%),
+    linear-gradient(150deg, rgba(31, 37, 50, .9), rgba(15, 18, 25, .97));
+}
+.arc-drops-banner:hover { border-color: rgba(255, 185, 95, .5); box-shadow: 0 26px 60px -38px rgba(139, 92, 246, .9); }
+.drop-banner-art { position: relative; display: grid; place-items: center; width: 118px; height: 112px; flex: 0 0 auto; }
+.drop-banner-glyph {
+  display: grid; place-items: center; width: 76px; height: 76px; border-radius: 24px;
+  background: linear-gradient(140deg, rgba(139, 92, 246, .4), rgba(255, 185, 95, .24));
+  border: 1px solid rgba(208, 188, 255, .45); color: #f2ecff;
+  box-shadow: 0 0 38px rgba(139, 92, 246, .45), inset 0 0 24px rgba(255, 255, 255, .07);
+  animation: dropGlyphFloat 3.4s ease-in-out infinite;
+}
+.drop-banner-glyph svg { width: 34px; height: 34px; }
+.drop-orb { position: absolute; border-radius: 50%; pointer-events: none; }
+.drop-orb.o1 { width: 14px; height: 14px; top: 4px; right: 6px; background: var(--gold); box-shadow: 0 0 16px var(--gold); animation: dropOrb 3s ease-in-out infinite; }
+.drop-orb.o2 { width: 11px; height: 11px; bottom: 10px; left: 2px; background: var(--cyan); box-shadow: 0 0 16px var(--cyan); animation: dropOrb 3.6s ease-in-out infinite .5s; }
+.drop-orb.o3 { width: 8px; height: 8px; top: 22px; left: 14px; background: var(--purple); box-shadow: 0 0 14px var(--purple); animation: dropOrb 4.2s ease-in-out infinite 1s; }
+.drop-banner-copy h3 {
+  font-size: clamp(24px, 3vw, 34px); letter-spacing: -.04em;
+  background: linear-gradient(95deg, #ffffff 8%, var(--purple) 55%, var(--gold) 96%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.drop-enter { position: relative; overflow: hidden; padding: 17px 28px; font-size: 13px; letter-spacing: .14em; border-radius: 14px; }
+.drop-enter::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: -60%; width: 42%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .5), transparent);
+  transform: skewX(-18deg); animation: dropSheen 2.6s ease-in-out infinite;
+}
+.drop-enter svg { width: 17px; height: 17px; }
+
+/* Drops page */
+.drop-page { gap: 14px; }
+.drop-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; animation: mkRise .4s ease both; }
+.drop-head-copy { flex: 1; min-width: 0; }
+.drop-head h2 { font-size: clamp(24px, 3vw, 32px); letter-spacing: -.05em; }
+.drop-head-meta { display: flex; gap: 8px; margin-left: auto; }
+.drop-rules {
+  padding: 12px 16px; border: 1px dashed rgba(139, 92, 246, .4); border-radius: 14px;
+  background: rgba(139, 92, 246, .07); color: var(--muted); font-size: 12px; line-height: 1.6;
+  animation: mkRise .4s ease .05s both;
+}
+.drop-rules b { color: var(--text); }
+.drop-feed {
+  display: flex; flex-direction: column; gap: 12px; max-height: min(62vh, 720px);
+  overflow-y: auto; padding: 4px 8px 4px 2px; scroll-behavior: smooth;
+}
+.drop-feed::-webkit-scrollbar { width: 8px; }
+.drop-feed::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .16); border-radius: 99px; }
+.drop-feed::-webkit-scrollbar-track { background: rgba(255, 255, 255, .04); border-radius: 99px; }
+.drop-card {
+  position: relative; display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 16px;
+  align-items: center; padding: 12px 16px 12px 14px; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 18px;
+  background: linear-gradient(150deg, rgba(31, 37, 50, .88), rgba(15, 18, 25, .97));
+}
+.drop-card::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--drop, var(--line)); box-shadow: 0 0 14px var(--drop, transparent);
+}
+.drop-card.r-common { --drop: #9aa7bd; }
+.drop-card.r-rare { --drop: var(--cyan); }
+.drop-card.r-epic { --drop: var(--purple); }
+.drop-card.r-legendary { --drop: var(--gold); }
+.drop-card.is-live { border-color: color-mix(in srgb, var(--drop, #4cd7f6) 42%, transparent); }
+.drop-art { position: relative; width: 96px; height: 132px; overflow: hidden; border-radius: 12px; background: #10141b; border: 1px solid rgba(255, 255, 255, .08); }
+.drop-art img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.drop-art .rarity-tag { position: absolute; left: 6px; bottom: 6px; }
+.drop-body { display: grid; gap: 4px; min-width: 0; }
+.drop-body strong { font-size: 17px; letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-anime { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-left { font-style: normal; font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--drop, var(--cyan)); }
+.drop-picker { font-style: normal; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-picker.dim { color: var(--muted-2); }
+.drop-cta { display: grid; gap: 8px; justify-items: end; min-width: 178px; }
+.drop-timer { width: 178px; height: 6px; overflow: hidden; border-radius: 99px; background: rgba(255, 255, 255, .08); }
+.drop-timer > span {
+  display: block; height: 100%; border-radius: inherit; transition: width .9s linear;
+  background: linear-gradient(90deg, var(--drop, var(--cyan)), color-mix(in srgb, var(--drop, #4cd7f6) 55%, #ffffff));
+  box-shadow: 0 0 12px var(--drop, transparent);
+}
+.drop-claim { min-width: 178px; letter-spacing: .14em; animation: claimBreathe 1.7s ease-in-out infinite; }
+.drop-result { font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-align: right; }
+.drop-result.win { color: #6ee7a8; }
+.drop-result.miss { color: var(--muted-2); }
+.drop-card.is-won { border-color: rgba(110, 231, 168, .38); background: linear-gradient(150deg, rgba(110, 231, 168, .1), rgba(15, 18, 25, .97)); }
+.drop-card.is-mine { border-color: rgba(76, 215, 246, .5); box-shadow: 0 0 0 1px rgba(76, 215, 246, .18), 0 18px 44px -34px rgba(76, 215, 246, .9); }
+.drop-card.is-missed { opacity: .6; filter: grayscale(.75); }
+.drop-card.is-new { animation: dropIn .55s cubic-bezier(.2, .8, .3, 1) both; }
+.drop-foot {
+  display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  font-family: var(--mono); font-size: 9px; letter-spacing: .1em; color: var(--muted-2);
+}
+@keyframes dropGlyphFloat { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-7px) rotate(2deg); } }
+@keyframes dropOrb { 0%, 100% { transform: translateY(0); opacity: .55; } 50% { transform: translateY(-9px); opacity: 1; } }
+@keyframes dropSheen { 0% { left: -60%; } 55%, 100% { left: 135%; } }
+@keyframes claimBreathe { 0%, 100% { box-shadow: 0 0 0 0 rgba(76, 215, 246, .38); } 50% { box-shadow: 0 0 0 7px rgba(76, 215, 246, 0); } }
+@keyframes dropIn {
+  from { opacity: 0; transform: translateY(26px) scale(.97); box-shadow: 0 0 34px 0 rgba(139, 92, 246, .55); }
+  60% { opacity: 1; }
+  to { opacity: 1; transform: none; box-shadow: 0 0 0 0 rgba(139, 92, 246, 0); }
+}
+@media (max-width: 760px) {
+  .arc-drops-banner { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 20px; }
+  .drop-banner-art { width: 84px; height: 84px; }
+  .drop-banner-glyph { width: 60px; height: 60px; border-radius: 18px; }
+  .drop-banner-glyph svg { width: 26px; height: 26px; }
+  .drop-enter { justify-self: stretch; text-align: center; }
+  .drop-card { grid-template-columns: 74px minmax(0, 1fr); gap: 12px; }
+  .drop-art { width: 74px; height: 104px; }
+  .drop-cta { grid-column: 1 / -1; justify-items: stretch; min-width: 0; }
+  .drop-timer { width: 100%; }
+  .drop-claim { width: 100%; min-width: 0; }
+  .drop-result { text-align: center; }
+  .drop-head-meta { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drop-banner-glyph, .drop-orb, .drop-enter::after, .drop-claim, .drop-card.is-new { animation: none !important; }
+}
