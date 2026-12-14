@@ -44,6 +44,10 @@ launch, with **no re-install**.
    | `TRUST_PROXY` | `1` | honour `X-Forwarded-For` for real player IPs |
    | `OSHI_BUILD` | auto | build stamp published by `/api/version` |
 
+   > **No Environment Variables UI?** Put a `.env` file at the project root
+   > (one `KEY=VALUE` per line, e.g. `MODERATION_KEY=...`). `main.py` loads it
+   > on boot; the file is gitignored, so it is never pushed to GitHub.
+
 5. Pushing to `main` again redeploys — that is the whole update flow for
    content, UI and game logic.
 

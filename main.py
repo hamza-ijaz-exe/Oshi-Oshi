@@ -38,6 +38,41 @@ def log(message: str) -> None:
     print(f"[oshi] {message}", flush=True)
 
 
+def load_dotenv(path: Path = ROOT / ".env") -> int:
+    """Merge KEY=VALUE lines from a local .env into os.environ.
+
+    Hosts (Wispbyte included) may also inject variables directly; real
+    environment variables always win over the file. .env is gitignored, so
+    secrets never reach the public repository.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    loaded = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if not key or key in os.environ:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ[key] = value
+        loaded += 1
+    return loaded
+
+
+_DOTENV_LOADED = load_dotenv()
+if _DOTENV_LOADED:
+    log(f"loaded {_DOTENV_LOADED} variable(s) from .env")
+
+
 def node_candidates():
     """The node we would use if it is already installed."""
     found = shutil.which("node")
