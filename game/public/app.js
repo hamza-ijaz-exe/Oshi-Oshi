@@ -5322,7 +5322,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=87';
+      window.location.href = '/moderation.html?v=88';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);
@@ -6348,6 +6348,89 @@ window.oshiLeave = async () => {
   }
 };
 
+// ===== Native shell updater =====
+// When the desktop shell finds a newer GitHub release it locks the game behind
+// this unskippable overlay: download progress, then INSTALL & RESTART (shows
+// "Installing update, please wait..." while the shell quits into NSIS).
+function initShellUpdater() {
+  const shell = window.oshiShell;
+  const overlay = $('#update-overlay');
+  if (!shell || !overlay || typeof shell.onUpdateState !== 'function') return;
+  const titleEl = $('#update-title');
+  const msgEl = $('#update-message');
+  const barEl = $('#update-bar');
+  const pctEl = $('#update-percent');
+  const actionEl = $('#update-action');
+  let current = { status: 'idle', version: '' };
+  let busy = false;
+
+  function render(state) {
+    if (!state || !state.status || state.status === 'idle') {
+      overlay.classList.add('hidden');
+      return;
+    }
+    current = state;
+    const version = state.version ? ` (v${state.version})` : '';
+    overlay.classList.remove('hidden', 'is-installing', 'is-error');
+    overlay.dataset.status = state.status;
+    const pct = Math.max(0, Math.min(100, Number(state.percent) || 0));
+    barEl.style.width = `${pct}%`;
+    actionEl.classList.add('hidden');
+
+    if (state.status === 'available' || state.status === 'downloading') {
+      titleEl.textContent = 'Downloading update';
+      msgEl.textContent = `A new version${version} of Oshi Oshi is required. The game stays locked until the update is finished.`;
+      pctEl.classList.remove('hidden');
+      pctEl.textContent = state.status === 'downloading' ? `${Math.round(pct)}%` : 'STARTING…';
+    } else if (state.status === 'downloaded') {
+      titleEl.textContent = 'Update ready';
+      msgEl.textContent = `Version${version} has been downloaded. Install it now to keep playing — the game will restart automatically.`;
+      pctEl.classList.remove('hidden');
+      pctEl.textContent = '100%';
+      actionEl.textContent = 'INSTALL & RESTART';
+      actionEl.classList.remove('hidden');
+    } else if (state.status === 'installing') {
+      titleEl.textContent = 'Installing update';
+      msgEl.textContent = 'Please wait — do not close the game. It will restart automatically when installation finishes.';
+      pctEl.classList.remove('hidden');
+      pctEl.textContent = 'INSTALLING…';
+      overlay.classList.add('is-installing');
+    } else if (state.status === 'error') {
+      titleEl.textContent = 'Update failed';
+      msgEl.textContent = state.error || 'The update could not be downloaded. Check your connection and try again.';
+      actionEl.textContent = 'RETRY UPDATE';
+      actionEl.classList.remove('hidden');
+      overlay.classList.add('is-error');
+    } else {
+      overlay.classList.add('hidden');
+    }
+  }
+
+  actionEl.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    const status = overlay.dataset.status;
+    try {
+      if (status === 'downloaded') {
+        render({ status: 'installing', version: current.version });
+        const ok = await shell.installUpdate?.();
+        if (!ok) render({ status: 'error', version: current.version, error: 'Could not start the installer. Close and reopen the game to try again.' });
+      } else if (status === 'error') {
+        render({ status: 'available', version: current.version });
+        const ok = await shell.retryUpdate?.();
+        if (!ok) render({ status: 'error', version: current.version, error: 'Could not reach the update server. Check your connection and try again.' });
+      }
+    } catch (error) {
+      render({ status: 'error', version: current.version, error: error?.message || 'Update failed.' });
+    } finally {
+      busy = false;
+    }
+  });
+
+  shell.onUpdateState(render);
+  shell.updateState?.().then(render).catch(() => {});
+}
+
 async function init() {
   hydrateIcons();
   bindEvents();
@@ -6365,6 +6448,7 @@ async function init() {
       $('.shell-minimize', loginControls)?.classList.toggle('hidden', !canMin);
       $('.shell-quit', loginControls)?.classList.toggle('hidden', !canQuit);
     }
+    initShellUpdater();
   }
   updateAuthMode();
   startTicker();

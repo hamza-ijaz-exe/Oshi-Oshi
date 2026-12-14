@@ -21,6 +21,15 @@ let offlineWindow = null;
 let config = null;
 let latestVersion = null;
 let updater = null;
+let updateState = { status: 'idle', version: '', percent: 0, error: '' };
+
+function broadcastUpdateState(patch) {
+  updateState = { ...updateState, ...patch };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('shell:update-state', updateState);
+  }
+  return updateState;
+}
 
 // ---------------------------------------------------------------------------
 // Config: --url flag > %APPDATA%\Oshi Oshi\config.json > bundled template
@@ -165,7 +174,7 @@ async function createMainWindow() {
   mainWindow.on('leave-full-screen', () => broadcastFullscreen(false));
 
   mainWindow.on('close', (event) => {
-    if (config.confirmQuit && !app.isQuitting) {
+    if (config.confirmQuit && !app.isQuitting && updateState.status !== 'installing') {
       event.preventDefault();
       dialog.showMessageBox(mainWindow, {
         type: 'question',
@@ -268,6 +277,7 @@ ipcMain.handle('shell:quit', async () => {
   return true;
 });
 ipcMain.handle('shell:version', () => latestVersion);
+ipcMain.handle('shell:update-state', () => updateState);
 ipcMain.handle('shell:config', () => ({ appUrl: config.appUrl, allowDevTools: Boolean(config.allowDevTools) }));
 
 ipcMain.handle('shell:open-config', () => {
@@ -275,13 +285,32 @@ ipcMain.handle('shell:open-config', () => {
   return true;
 });
 
+ipcMain.handle('shell:retry-update', async () => {
+  if (!updater) return false;
+  broadcastUpdateState({ status: 'available', error: '', percent: 0 });
+  try {
+    await updater.checkForUpdates();
+    return true;
+  } catch (error) {
+    console.error('update check failed:', error?.message || error);
+    broadcastUpdateState({ status: 'error', error: error?.message || 'Could not reach the update server.' });
+    return false;
+  }
+});
+
 ipcMain.handle('shell:install-update', async () => {
   if (!updater) return false;
   try {
-    await updater.quitAndInstall();
+    // Tell the page to show "Installing update, please wait..." for a moment,
+    // then quit into the silent NSIS installer, which relaunches the app.
+    broadcastUpdateState({ status: 'installing', percent: 100, error: '' });
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    app.isQuitting = true;
+    updater.quitAndInstall(true, true);
     return true;
   } catch (error) {
     console.error('update install failed:', error.message);
+    broadcastUpdateState({ status: 'error', error: error?.message || 'Install failed.' });
     return false;
   }
 });
@@ -295,19 +324,50 @@ function setupUpdates() {
     const { autoUpdater } = require('electron-updater');
     updater = autoUpdater;
     autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.logger = null;
+    autoUpdater.on('update-available', (info) => {
+      broadcastUpdateState({
+        status: 'available',
+        version: info?.version || '',
+        percent: 0,
+        error: ''
+      });
+    });
+    autoUpdater.on('download-progress', (progress) => {
+      const percent = Math.max(0, Math.min(100, Number(progress?.percent) || 0));
+      broadcastUpdateState({ status: 'downloading', percent });
+    });
     autoUpdater.on('update-downloaded', (info) => {
+      broadcastUpdateState({
+        status: 'downloaded',
+        version: info?.version || updateState.version || '',
+        percent: 100,
+        error: ''
+      });
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('shell:update-ready', { version: info?.version || '' });
       }
     });
+    autoUpdater.on('update-not-available', () => {
+      if (updateState.status === 'idle') return;
+      if (updateState.status === 'available' || updateState.status === 'downloading') {
+        broadcastUpdateState({ status: 'idle', percent: 0, error: '' });
+      }
+    });
     autoUpdater.on('error', (error) => {
-      // A broken update feed must never break the game.
+      // A broken update feed must never break the game; only surface an error
+      // after an update was actually found (otherwise silent background check).
       console.error('auto-updater:', error?.message || error);
+      if (['available', 'downloading', 'downloaded'].includes(updateState.status)) {
+        broadcastUpdateState({
+          status: 'error',
+          error: error?.message || 'The update could not be downloaded.'
+        });
+      }
     });
     autoUpdater.checkForUpdates().catch(() => {});
-    setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 30 * 60 * 1000).unref?.();
+    setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 10 * 60 * 1000).unref?.();
   } catch (error) {
     console.error('updater unavailable:', error.message);
   }

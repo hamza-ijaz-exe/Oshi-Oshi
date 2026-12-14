@@ -60,3 +60,9 @@ android {
         buildConfig true
     }
 }
+
+dependencies {
+    // FileProvider only — lets the in-app updater hand the downloaded APK to
+    // Android's package installer without exposing a file:// URI.
+    implementation 'androidx.core:core:1.13.1'
+}

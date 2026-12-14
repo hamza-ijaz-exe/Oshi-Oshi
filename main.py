@@ -188,7 +188,9 @@ def ensure_dependencies(node: str) -> None:
 def server_env(node: str) -> dict:
     env = dict(os.environ)
     env.setdefault("HOST", "0.0.0.0")
-    env.setdefault("MODERATION_KEY", "hamza1144313454")
+    # MODERATION_KEY is intentionally NOT defaulted here: this repo is public,
+    # so the moderation password must live only in the host environment
+    # (Wispbyte). Without it the game runs normally but moderation login is locked.
     env.setdefault("TRUST_PROXY", "1")
     env.setdefault("NODE_ENV", "production")
     # Wispbyte exposes SERVER_PORT; fall back to PORT / 3000.

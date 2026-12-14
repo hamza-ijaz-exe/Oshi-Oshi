@@ -106,7 +106,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v87';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v88';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -234,6 +234,9 @@ router.post('/moderation/login', route((req, res) => {
     return res.status(429).json({ error: 'Too many attempts. Try again shortly.' });
   }
   const supplied = String(req.body?.password || '');
+  if (!moderation.isConfigured()) {
+    return res.status(503).json({ error: 'Moderation console is not configured. Set MODERATION_KEY in the server environment.', code: 'MOD_UNAVAILABLE' });
+  }
   if (!moderation.verifyPassword(supplied)) {
     live.pushEvent('moderation', { message: `Rejected moderation login attempt from ${ip}.` });
     return res.status(403).json({ error: 'Incorrect moderation password.' });

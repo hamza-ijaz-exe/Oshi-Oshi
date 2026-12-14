@@ -3499,6 +3499,53 @@ select.input option { background: #171b24; }
 }
 @media (max-width: 760px) { .update-chip span { display: none; } .update-chip { padding: 0 8px; } }
 
+/* ===== Forced native shell update overlay ===== */
+.update-overlay {
+  position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 20px;
+  background: rgba(3, 5, 9, .93); backdrop-filter: blur(10px);
+}
+.update-overlay.hidden { display: none; }
+.update-card {
+  position: relative; width: min(450px, 100%); padding: 30px 28px 26px; overflow: hidden;
+  border: 1px solid var(--line-strong); border-radius: 20px;
+  background: linear-gradient(180deg, #171c26, #0c0f16);
+  box-shadow: 0 40px 110px rgba(0, 0, 0, .7), inset 0 1px 0 rgba(255, 255, 255, .05);
+  text-align: center;
+}
+.update-card::before {
+  content: ""; position: absolute; inset: 0 0 auto 0; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--cyan), transparent); opacity: .8;
+}
+.update-kicker {
+  font-family: var(--mono); font-size: 10px; font-weight: 700;
+  letter-spacing: .22em; color: var(--cyan);
+}
+.update-card h2 { margin: 10px 0 0; font-size: 24px; letter-spacing: -.03em; }
+.update-message { margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.update-progress {
+  height: 9px; margin-top: 20px; overflow: hidden;
+  border-radius: 999px; background: rgba(255, 255, 255, .08);
+}
+.update-progress-fill {
+  width: 0%; height: 100%; border-radius: inherit;
+  background: linear-gradient(90deg, var(--cyan), #8bf0ff);
+  transition: width .25s ease;
+}
+.update-percent {
+  margin-top: 8px; font-family: var(--mono); font-size: 11px;
+  letter-spacing: .1em; color: var(--muted-2);
+}
+.update-action { width: 100%; min-height: 48px; margin-top: 20px; }
+.update-overlay.is-installing .update-progress-fill {
+  width: 38% !important; animation: updateSlide 1s ease-in-out infinite alternate;
+}
+.update-overlay.is-error .update-progress,
+.update-overlay.is-error .update-percent { display: none; }
+@keyframes updateSlide { from { transform: translateX(-35%); } to { transform: translateX(195%); } }
+@media (prefers-reduced-motion: reduce) {
+  .update-overlay.is-installing .update-progress-fill { animation: none !important; width: 100% !important; }
+}
+
 .rail-dot {
   width: 8px; height: 8px; margin-left: auto; border-radius: 50%;
   background: var(--red); box-shadow: 0 0 0 3px rgba(255, 100, 114, .16), 0 0 14px rgba(255, 100, 114, .8);

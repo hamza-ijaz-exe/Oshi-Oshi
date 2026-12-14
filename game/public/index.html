@@ -9,7 +9,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Oshi Oshi">
-  <meta name="oshi-build" content="oshi-oshi-shell-v87">
+  <meta name="oshi-build" content="oshi-oshi-shell-v88">
   <title>Oshi Oshi // Character Collection</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon-192.png" sizes="192x192">
@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Orbitron:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=87">
+  <link rel="stylesheet" href="/styles.css?v=88">
 </head>
 <body>
   <svg class="svg-defs" aria-hidden="true">
@@ -155,8 +155,18 @@
     </div>
   </div>
 
+  <div id="update-overlay" class="update-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="update-title" aria-describedby="update-message">
+    <div class="update-card">
+      <div class="update-kicker">APP UPDATE</div>
+      <h2 id="update-title">Updating Oshi Oshi</h2>
+      <p id="update-message" class="update-message">A new version is available.</p>
+      <div class="update-progress"><div id="update-bar" class="update-progress-fill"></div></div>
+      <div id="update-percent" class="update-percent">0%</div>
+      <button id="update-action" class="btn btn-primary update-action hidden" type="button">INSTALL &amp; RESTART</button>
+    </div>
+  </div>
   <div id="modal-root"></div>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
-  <script src="/app.js?v=87" defer></script>
+  <script src="/app.js?v=88" defer></script>
 </body>
 </html>

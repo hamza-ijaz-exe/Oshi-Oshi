@@ -39,7 +39,7 @@ launch, with **no re-install**.
    | Variable | Default | Purpose |
    |---|---|---|
    | `SERVER_PORT` / `PORT` | `3000` | HTTP port (Wispbyte sets this) |
-   | `MODERATION_KEY` | `hamza1144313454` | Moderation Console password |
+   | `MODERATION_KEY` | **required** (not stored in this repo) | Moderation Console password — set it in the Wispbyte environment; without it moderation login is disabled |
    | `APP_LOCK` | `1` in `main.py` | `1` = only the native apps can reach the game (plain `node server/index.js` leaves it **off** for local browser testing) |
    | `TRUST_PROXY` | `1` | honour `X-Forwarded-For` for real player IPs |
    | `OSHI_BUILD` | auto | build stamp published by `/api/version` |

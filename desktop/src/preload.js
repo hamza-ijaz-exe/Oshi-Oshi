@@ -14,10 +14,17 @@ contextBridge.exposeInMainWorld('oshiShell', {
   minimize: () => ipcRenderer.invoke('shell:minimize'),
   retry: () => ipcRenderer.invoke('shell:retry'),
   installUpdate: () => ipcRenderer.invoke('shell:install-update'),
+  retryUpdate: () => ipcRenderer.invoke('shell:retry-update'),
+  updateState: () => ipcRenderer.invoke('shell:update-state'),
   onFullscreen: (callback) => {
     const handler = (_event, active) => callback(active);
     ipcRenderer.on('shell:fullscreen', handler);
     return () => ipcRenderer.removeListener('shell:fullscreen', handler);
+  },
+  onUpdateState: (callback) => {
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on('shell:update-state', handler);
+    return () => ipcRenderer.removeListener('shell:update-state', handler);
   },
   onUpdateReady: (callback) => {
     const handler = (_event, info) => callback(info);

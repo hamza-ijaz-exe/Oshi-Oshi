@@ -31,7 +31,13 @@ function codedError(message, code = 'INVALID') {
 }
 
 function moderationKey() {
-  return String(process.env.MODERATION_KEY || 'hamza1144313454');
+  // Server-only secret: configure MODERATION_KEY in the host environment
+  // (Wispbyte). Never ship a fallback here — this repository is public.
+  return String(process.env.MODERATION_KEY || '');
+}
+
+function isConfigured() {
+  return moderationKey().length > 0;
 }
 
 function constantEqual(a, b) {
@@ -1482,6 +1488,7 @@ function updateSettings(patch = {}) {
 }
 
 module.exports = {
+  isConfigured,
   verifyPassword,
   createModSession,
   verifyModToken,

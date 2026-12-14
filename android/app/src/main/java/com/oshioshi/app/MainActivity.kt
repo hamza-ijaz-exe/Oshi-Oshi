@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
@@ -22,9 +23,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -56,7 +60,17 @@ class MainActivity : Activity() {
     private var serverUrl: String = ""
     private var configured = false
     private val handler = Handler(Looper.getMainLooper())
-    private var updateDialogShowing = false
+
+    @Volatile private var updateCheckBusy = false
+    private var updateDialog: AlertDialog? = null
+    private var updateProgressBar: ProgressBar? = null
+    private var updateStatusView: TextView? = null
+    private var updateActionButton: Button? = null
+    private var updateDownloading = false
+    private var updateDownloadedFile: File? = null
+    private var updateApkUrl = ""
+    private var updateTargetVersion = ""
+    private var awaitingInstallPermission = false
 
     private val updatePoller = object : Runnable {
         override fun run() {
@@ -101,6 +115,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         handler.post(updatePoller)
+        if (awaitingInstallPermission) {
+            awaitingInstallPermission = false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                installDownloadedApk()
+            }
+        }
     }
 
     override fun onPause() {
@@ -110,6 +130,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(updatePoller)
+        try { updateDialog?.dismiss() } catch (_: Exception) { }
         // Ask the page to drop our "online" presence before the WebView goes
         // away — otherwise the moderation console waits out the server TTL.
         try {
@@ -291,32 +312,216 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------
-    // Shell-level update check (the web UI already shows an UPDATE READY chip)
+    // In-app update: download the latest release APK and hand it to Android's
+    // package installer. Android always asks for the final install tap.
     // ------------------------------------------------------------------
+    private data class LatestRelease(val version: String, val apkUrl: String)
+
     private fun checkForUpdate() {
+        if (updateDialog?.isShowing == true || updateDownloading || updateCheckBusy) return
+        updateCheckBusy = true
         Thread {
             try {
-                val connection = URL("$serverUrl/api/version").openConnection() as HttpURLConnection
-                connection.connectTimeout = 8_000
-                connection.readTimeout = 8_000
-                connection.setRequestProperty("X-Oshi-App-Key", APP_KEY)
-                connection.setRequestProperty("X-Oshi-Client", "android")
-                val body = connection.inputStream.bufferedReader().readText()
-                connection.disconnect()
-
-                val version = Regex("\"shellMinAndroid\"\\s*:\\s*\"([0-9.]+)\"").find(body)?.groupValues?.get(1)
-                val critical = Regex("\"shellCritical\"\\s*:\\s*(true|false)").find(body)?.groupValues?.get(1) == "true"
-                val notes = Regex("\"shellNotes\"\\s*:\\s*\"([^\"]*)\"").find(body)?.groupValues?.get(1) ?: ""
-
-                val current = BuildConfig.VERSION_NAME
-                val outdated = version != null && isNewer(version, current)
-                if (outdated || critical) {
-                    handler.post { promptUpdate(if (outdated) version ?: current else current, notes) }
+                val release = fetchLatestRelease()
+                if (release != null && isNewer(release.version, BuildConfig.VERSION_NAME)) {
+                    handler.post {
+                        if (!isFinishing && updateDialog?.isShowing != true) beginUpdate(release)
+                    }
                 }
             } catch (_: Exception) {
                 // Silent: a failed probe must never disturb the player.
+            } finally {
+                updateCheckBusy = false
             }
         }.start()
+    }
+
+    // GitHub's /releases/latest redirect gives the newest tag without the API
+    // rate limit; the release workflow always publishes Oshi-Oshi-<tag>.apk.
+    private fun fetchLatestRelease(): LatestRelease? {
+        val connection = URL("$RELEASES/latest").openConnection() as HttpURLConnection
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 8_000
+        connection.readTimeout = 8_000
+        connection.setRequestProperty("User-Agent", "OshiOshi-Android")
+        val code = connection.responseCode
+        val location = connection.getHeaderField("Location")
+        connection.disconnect()
+        if (code !in 300..399 || location.isNullOrBlank()) return null
+        val tag = location.substringAfterLast("/tag/", "").substringBefore("?").substringBefore("/")
+        if (!Regex("^v?\\d+(\\.\\d+)*$").matches(tag)) return null
+        return LatestRelease(tag.removePrefix("v"), "$RELEASES/download/$tag/Oshi-Oshi-$tag.apk")
+    }
+
+    private fun beginUpdate(release: LatestRelease) {
+        updateTargetVersion = release.version
+        updateApkUrl = release.apkUrl
+        updateDownloadedFile = null
+        showUpdateDialog()
+        startDownload(release.apkUrl)
+    }
+
+    private fun showUpdateDialog() {
+        if (updateDialog?.isShowing == true) return
+        val density = resources.displayMetrics.density
+        val pad = (22 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        updateStatusView = TextView(this).apply {
+            setTextColor(Color.parseColor("#F2F5FA"))
+            textSize = 14f
+            text = getString(R.string.update_downloading, updateTargetVersion)
+        }
+        container.addView(updateStatusView)
+        updateProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (16 * density).toInt() }
+        }
+        container.addView(updateProgressBar)
+        updateActionButton = Button(this).apply {
+            visibility = View.GONE
+            text = getString(R.string.update_install)
+            setOnClickListener {
+                if (updateDownloadedFile != null) installDownloadedApk()
+                else if (updateApkUrl.isNotEmpty()) startDownload(updateApkUrl)
+            }
+        }
+        container.addView(updateActionButton)
+        updateDialog = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.update_title))
+            .setView(container)
+            .setCancelable(false)
+            .create()
+        updateDialog?.apply {
+            setCanceledOnTouchOutside(false)
+            show()
+        }
+    }
+
+    private fun startDownload(apkUrl: String) {
+        if (updateDownloading) return
+        updateDownloading = true
+        updateDownloadedFile = null
+        updateActionButton?.visibility = View.GONE
+        updateProgressBar?.progress = 0
+        updateStatusView?.text = getString(R.string.update_downloading, updateTargetVersion)
+        Thread {
+            val directory = File(cacheDir, "updates").apply { mkdirs() }
+            val partial = File(directory, "oshi-update.apk.tmp")
+            val target = File(directory, "oshi-update.apk")
+            try {
+                val connection = openFollowingRedirects(URL(apkUrl))
+                val total = connection.contentLengthLong
+                connection.inputStream.use { input ->
+                    FileOutputStream(partial).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var readTotal = 0L
+                        var lastPercent = -1
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            readTotal += read
+                            if (total > 0) {
+                                val percent = ((readTotal * 100) / total).toInt().coerceIn(0, 100)
+                                if (percent != lastPercent) {
+                                    lastPercent = percent
+                                    handler.post { updateProgressBar?.progress = percent }
+                                }
+                            }
+                        }
+                    }
+                }
+                connection.disconnect()
+                if (partial.length() <= 0L) throw IllegalStateException("Empty APK download")
+                if (target.exists()) target.delete()
+                if (!partial.renameTo(target)) throw IllegalStateException("Could not save the APK")
+                updateDownloading = false
+                handler.post {
+                    if (isFinishing) return@post
+                    updateDownloadedFile = target
+                    updateProgressBar?.progress = 100
+                    updateStatusView?.text = getString(R.string.update_downloaded, updateTargetVersion)
+                    updateActionButton?.apply {
+                        text = getString(R.string.update_install)
+                        visibility = View.VISIBLE
+                    }
+                }
+            } catch (_: Exception) {
+                try { partial.delete() } catch (_: Exception) { }
+                updateDownloading = false
+                handler.post {
+                    if (isFinishing) return@post
+                    updateStatusView?.text = getString(R.string.update_failed)
+                    updateActionButton?.apply {
+                        text = getString(R.string.update_retry)
+                        visibility = View.VISIBLE
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun openFollowingRedirects(start: URL): HttpURLConnection {
+        var current = start
+        repeat(5) {
+            val connection = current.openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.setRequestProperty("User-Agent", "OshiOshi-Android")
+            val code = connection.responseCode
+            if (code in 300..399) {
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (location.isNullOrBlank()) throw IllegalStateException("Invalid redirect")
+                current = URL(location)
+            } else {
+                if (code !in 200..299) {
+                    connection.disconnect()
+                    throw IllegalStateException("Download failed with HTTP $code")
+                }
+                return connection
+            }
+        }
+        throw IllegalStateException("Too many redirects")
+    }
+
+    private fun installDownloadedApk() {
+        val file = updateDownloadedFile ?: return
+        if (!file.exists()) {
+            updateDownloadedFile = null
+            if (updateApkUrl.isNotEmpty()) startDownload(updateApkUrl)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            awaitingInstallPermission = true
+            updateStatusView?.text = getString(R.string.update_permission)
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+                awaitingInstallPermission = false
+            }
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            updateStatusView?.text = getString(R.string.update_opening_installer)
+            startActivity(intent)
+        } catch (_: Exception) {
+            updateStatusView?.text = getString(R.string.update_failed)
+            updateActionButton?.visibility = View.VISIBLE
+        }
     }
 
     private fun isNewer(candidate: String, current: String): Boolean {
@@ -328,27 +533,6 @@ class MainActivity : Activity() {
             if (left != right) return left > right
         }
         return false
-    }
-
-    private fun promptUpdate(version: String, notes: String) {
-        if (updateDialogShowing || isFinishing) return
-        updateDialogShowing = true
-        val message = getString(R.string.update_body, version) +
-            if (notes.isNotBlank()) "\n\n$notes" else ""
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.update_title))
-            .setMessage(message)
-            .setCancelable(true)
-            .setPositiveButton(getString(R.string.update_open)) { _, _ ->
-                updateDialogShowing = false
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)))
-                } catch (_: Exception) {
-                }
-            }
-            .setNegativeButton(getString(R.string.update_later)) { _, _ -> updateDialogShowing = false }
-            .setOnDismissListener { updateDialogShowing = false }
-            .show()
     }
 
     // ------------------------------------------------------------------
