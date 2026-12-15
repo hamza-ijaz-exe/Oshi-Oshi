@@ -1504,6 +1504,7 @@ async function setView(view, options = {}) {
   state.view = view;
   state.navKey = options.navKey || view;
   document.body.classList.toggle('view-chat', view === 'chat');
+  document.body.classList.toggle('view-drops', view === 'drops');
   if (view !== 'chat') stopChatPoll();
   if (view !== 'drops') stopDropsPoll();
   if (options.filter) state.roster.filter = options.filter;
@@ -5567,7 +5568,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=91';
+      window.location.href = '/moderation.html?v=92';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);
