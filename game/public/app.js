@@ -4251,10 +4251,11 @@ function dropCard(drop, index) {
     cta = '<span class="drop-result miss">MISSED — NOBODY CLAIMED</span>';
   }
 
+  const pickerName = drop.pickedBy?.displayName || drop.pickedBy?.username || '?';
   const who = active
     ? `<em class="drop-left" data-countdown="${attr(drop.expiresAt)}">${Math.ceil(dropCountdown(drop) / 1000)}s LEFT</em>`
     : claimed
-      ? `<em class="drop-picker">${esc(drop.pickedBy?.displayName || drop.pickedBy?.username || '')}</em>`
+      ? `<em class="drop-picker drop-claimed">Claimed by ${esc(pickerName)}</em>`
       : '<em class="drop-picker dim">expired</em>';
 
   const tone = claimed ? (drop.mine ? ' is-mine' : ' is-won') : expired ? ' is-missed' : '';
@@ -4278,6 +4279,11 @@ function renderDrops(options = {}) {
   const feed = document.querySelector('#drop-feed');
   const prevTop = feed ? feed.scrollTop : 0;
   const prevHeight = feed ? feed.scrollHeight : 0;
+  // If the player is watching the live tail (at / near the bottom), new drops
+  // must snap fully into view so the CLAIM button is immediately reachable.
+  const wasAtBottom = feed
+    ? (feed.scrollHeight - feed.scrollTop - feed.clientHeight) <= 48
+    : true;
   const firstRender = !state.dropsScrollInit;
   const drops = mergedDropList();
   const hasMore = dropsHasMore();
@@ -4300,11 +4306,11 @@ function renderDrops(options = {}) {
 
   if (state.dropsSeen) drops.forEach((drop) => state.dropsSeen.add(drop.id));
 
-  // Never auto-scroll on new drops or claims: only the very first paint of the
-  // page jumps to the live tail. Later renders keep the player's scroll anchor.
+  // First paint jumps to the live tail; while watching the tail, every new
+  // drop/claim snaps back to the bottom. Scrolled-up readers keep their place.
   const newFeed = document.querySelector('#drop-feed');
   if (newFeed) {
-    if (firstRender) {
+    if (firstRender || (!options.anchor && wasAtBottom)) {
       newFeed.scrollTop = newFeed.scrollHeight;
       state.dropsScrollInit = true;
     } else if (options.anchor && feed) {
@@ -5568,7 +5574,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=92';
+      window.location.href = '/moderation.html?v=93';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);

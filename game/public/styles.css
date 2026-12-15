@@ -4094,6 +4094,15 @@ body.view-drops .main { padding-bottom: 18px; }
 .drop-left { font-style: normal; font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--drop, var(--cyan)); }
 .drop-picker { font-style: normal; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drop-picker.dim { color: var(--muted-2); }
+.drop-picker.drop-claimed {
+  font-weight: 800; font-size: 12.5px; letter-spacing: .01em;
+  background: linear-gradient(90deg, #ff6b9d, #ffb95f, #ffe66d, #6ee7a8, #4cd7f6, #b38cff, #ff6b9d);
+  background-size: 300% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  color: transparent; -webkit-text-fill-color: transparent;
+  animation: dropRainbow 3s linear infinite;
+}
+@keyframes dropRainbow { to { background-position: 300% 0; } }
 .drop-cta { display: grid; gap: 8px; justify-items: end; min-width: 178px; }
 .drop-timer { width: 178px; height: 6px; overflow: hidden; border-radius: 99px; background: rgba(255, 255, 255, .08); }
 .drop-timer > span {
@@ -4141,5 +4150,5 @@ body.view-drops .main { padding-bottom: 18px; }
   .drop-head-meta { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .drop-banner-glyph, .drop-orb, .drop-enter::after, .drop-claim, .drop-card.is-new { animation: none !important; }
+  .drop-banner-glyph, .drop-orb, .drop-enter::after, .drop-claim, .drop-card.is-new, .drop-picker.drop-claimed { animation: none !important; }
 }
