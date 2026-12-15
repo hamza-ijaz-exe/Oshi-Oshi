@@ -1569,7 +1569,7 @@ function renderDropsAdmin() {
     </div>
 
     <div class="panel">
-      <div class="panel-head"><h3>Drop history</h3><span class="chip" id="drops-history-count">${num(history.length)} ROWS</span></div>
+      <div class="panel-head"><h3>Drop history</h3><div class="row"><span class="chip" id="drops-history-count">${num(history.length)} ROWS</span><button class="btn btn-ghost btn-sm" data-act="clear-drops">DELETE HISTORY</button></div></div>
       <div class="table-wrap"><table class="mod-table">
         <thead><tr><th>Character</th><th>Rarity</th><th>Status</th><th>Picked by</th><th>When</th></tr></thead>
         <tbody id="drops-history-body">${dropsHistoryRows(history)}</tbody>
@@ -2117,6 +2117,16 @@ async function handleAction(action, button) {
         state.gsDirty = false;
         state.gsCategory = 'rewards';
         renderGameSettings();
+      } catch (_) { /* toast already shown */ }
+      return;
+    }
+
+    case 'clear-drops': {
+      if (!await confirmBox('Delete the entire drop history for every player? Live drops and the log are removed immediately on all devices.', { title: 'Delete drop history', danger: true })) return;
+      try {
+        const result = await run('Drop history deleted.', () => api('/moderation/drops/history', { method: 'DELETE' }));
+        state.drops = result;
+        renderDropsAdmin();
       } catch (_) { /* toast already shown */ }
       return;
     }

@@ -392,6 +392,14 @@ function stop() {
   ticker = null;
 }
 
+// Wipe the whole drop log (live, claimed and expired). Every connected client
+// picks this up on its next /drops/state poll, so the feed empties immediately.
+function clearHistory() {
+  const info = db.prepare('DELETE FROM character_drops').run();
+  lastClaimAt.clear();
+  return { ...adminState(), cleared: info.changes || 0 };
+}
+
 module.exports = {
   start,
   stop,
@@ -402,5 +410,6 @@ module.exports = {
   spawnDrop,
   claim,
   sweepExpired,
-  kickScheduler
+  kickScheduler,
+  clearHistory
 };

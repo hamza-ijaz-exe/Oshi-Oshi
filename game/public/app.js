@@ -4173,6 +4173,7 @@ async function refreshDrops() {
     const data = await api('/drops/state');
     if (state.view !== 'drops') return;
     state.drops = data;
+    if (!(data.drops || []).length && !data.hasMore) { state.dropsOlder = []; state.dropsHasMore = false; }
     if (!(state.dropsOlder || []).length) state.dropsHasMore = Boolean(data.hasMore);
     state.dropsSig = dropsSignature(mergedDropList());
     renderDrops();
@@ -4212,6 +4213,7 @@ function startDropsPoll() {
       const data = await api('/drops/state');
       if (state.view !== 'drops') return;
       state.drops = data;
+      if (!(data.drops || []).length && !data.hasMore) { state.dropsOlder = []; state.dropsHasMore = false; }
       if (!(state.dropsOlder || []).length) state.dropsHasMore = Boolean(data.hasMore);
       const sig = dropsSignature(mergedDropList());
       if (sig !== state.dropsSig) {
@@ -5574,7 +5576,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=93';
+      window.location.href = '/moderation.html?v=94';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);

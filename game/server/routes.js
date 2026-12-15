@@ -108,7 +108,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v93';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v94';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -506,6 +506,10 @@ router.patch('/moderation/drops/settings', route((req, res) => {
 
 router.post('/moderation/drops', route((req, res) => {
   res.json(drops.spawnDrop({ characterId: Number(req.body?.characterId) || 0 }));
+}));
+
+router.delete('/moderation/drops/history', route((req, res) => {
+  res.json(drops.clearHistory());
 }));
 
 // --- global game settings (every tunable in the game) ---
