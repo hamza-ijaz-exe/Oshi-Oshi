@@ -998,6 +998,24 @@ function purgeCharacterReferences(id) {
   db.prepare('DELETE FROM market_listings WHERE character_id = ?').run(id); // offers cascade
   db.prepare('UPDATE guess_lobby_rounds SET character_id = NULL WHERE character_id = ?').run(id);
 
+  // Catch-all: any other table with a foreign key into characters (including
+  // legacy tables added in old versions of the schema) would otherwise abort
+  // the delete with "FOREIGN KEY constraint failed". Blocked-live references
+  // were already rejected by characterActiveUse() above.
+  const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all();
+  for (const { name } of tables) {
+    if (name === 'characters') continue;
+    let fks = [];
+    try { fks = db.prepare(`PRAGMA foreign_key_list(${quote(name)})`).all(); } catch (_) { continue; }
+    for (const fk of fks) {
+      if (fk.table !== 'characters' || !fk.from) continue;
+      try {
+        db.prepare(`DELETE FROM ${quote(name)} WHERE ${quote(fk.from)} = ?`).run(id);
+      } catch (_) { /* table may be gone mid-cleanup */ }
+    }
+  }
+
   const updateCollection = db.prepare('UPDATE collections SET character_ids = ? WHERE id = ?');
   for (const row of db.prepare('SELECT id, character_ids FROM collections').all()) {
     const next = stripJsonId(row.character_ids, id);

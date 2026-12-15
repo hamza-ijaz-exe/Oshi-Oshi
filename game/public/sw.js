@@ -1,6 +1,6 @@
 ﻿'use strict';
 
-const CACHE = 'oshi-oshi-shell-v96';
+const CACHE = 'oshi-oshi-shell-v97';
 const SHELL = [
   '/',
   '/index.html',
