@@ -395,11 +395,19 @@ function deletePlayer(userId) {
   auth.revokeUserSessions(userId);
   tx(() => {
     db.prepare('UPDATE auctions SET highest_bidder = NULL WHERE highest_bidder = ?').run(userId);
+    db.prepare('UPDATE raffles SET winner_user_id = NULL WHERE winner_user_id = ?').run(userId);
+    // character_drops.picked_by has no ON DELETE CASCADE, so a player who ever
+    // claimed a drop used to abort this delete with "FOREIGN KEY constraint
+    // failed". Keep the drop history, just unlink the claimer.
+    db.prepare('UPDATE character_drops SET picked_by = NULL, picked_at = NULL WHERE picked_by = ?').run(userId);
     db.prepare('DELETE FROM bids WHERE user_id = ?').run(userId);
     db.prepare('DELETE FROM guess_lobby_players WHERE user_id = ?').run(userId);
     db.prepare('DELETE FROM guess_lobbies WHERE host_id = ?').run(userId);
     db.prepare('DELETE FROM market_offers WHERE buyer_id = ?').run(userId);
     db.prepare('DELETE FROM market_listings WHERE seller_id = ?').run(userId);
+    // Catch-all for any other table (or legacy schema) with a foreign key into
+    // users, so the final DELETE FROM users can never fail on an FK.
+    purgeRowsReferencing('users', userId);
     db.prepare('DELETE FROM users WHERE id = ?').run(userId);
   });
   live.pushEvent('moderation', { message: `Deleted player account @${user.username}.` });
@@ -943,6 +951,22 @@ function updateCharacter(characterId, patch = {}) {
 // tables. Deleting one without clearing those rows raised
 // "FOREIGN KEY constraint failed". Live gameplay references still block the
 // delete; finished history and JSON id lists are cleaned up with it.
+function purgeRowsReferencing(targetTable, id) {
+  const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all();
+  for (const { name } of tables) {
+    if (name === targetTable) continue;
+    let fks = [];
+    try { fks = db.prepare(`PRAGMA foreign_key_list(${quote(name)})`).all(); } catch (_) { continue; }
+    for (const fk of fks) {
+      if (fk.table !== targetTable || !fk.from) continue;
+      try {
+        db.prepare(`DELETE FROM ${quote(name)} WHERE ${quote(fk.from)} = ?`).run(id);
+      } catch (_) { /* table may be gone mid-cleanup */ }
+    }
+  }
+}
+
 function jsonHasId(raw, id) {
   try {
     const ids = JSON.parse(raw || '[]');
@@ -1002,19 +1026,7 @@ function purgeCharacterReferences(id) {
   // legacy tables added in old versions of the schema) would otherwise abort
   // the delete with "FOREIGN KEY constraint failed". Blocked-live references
   // were already rejected by characterActiveUse() above.
-  const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
-  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all();
-  for (const { name } of tables) {
-    if (name === 'characters') continue;
-    let fks = [];
-    try { fks = db.prepare(`PRAGMA foreign_key_list(${quote(name)})`).all(); } catch (_) { continue; }
-    for (const fk of fks) {
-      if (fk.table !== 'characters' || !fk.from) continue;
-      try {
-        db.prepare(`DELETE FROM ${quote(name)} WHERE ${quote(fk.from)} = ?`).run(id);
-      } catch (_) { /* table may be gone mid-cleanup */ }
-    }
-  }
+  purgeRowsReferencing('characters', id);
 
   const updateCollection = db.prepare('UPDATE collections SET character_ids = ? WHERE id = ?');
   for (const row of db.prepare('SELECT id, character_ids FROM collections').all()) {
