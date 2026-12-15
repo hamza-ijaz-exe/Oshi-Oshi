@@ -3,33 +3,35 @@
 const crypto = require('crypto');
 const { db, tx, now, ensureDaily, addActivity, notify } = require('./db');
 const { addCurrency, grantUserExp, spendCurrency } = require('./game');
+const config = require('./config');
 
 /* ---------------------------------------------------------------- solo gauntlet */
 
+// Live config-backed tables: every read pulls the current moderation values.
 const MARATHON = {
-  rounds: 10,
-  cooldown: 30 * 60 * 1000,
-  sessionMs: 45 * 60 * 1000,
-  correctYen: 600,
-  wrongYen: 250,
-  perfectYen: 1500,
-  expPerCorrect: 12,
-  expFinisher: 30
+  get rounds() { return config.get().arcade.marathon.rounds; },
+  get cooldown() { return config.get().arcade.marathon.cooldownMin * 60 * 1000; },
+  get sessionMs() { return config.get().arcade.marathon.sessionMin * 60 * 1000; },
+  get correctYen() { return config.get().arcade.marathon.correctYen; },
+  get wrongYen() { return config.get().arcade.marathon.wrongYen; },
+  get perfectYen() { return config.get().arcade.marathon.perfectYen; },
+  get expPerCorrect() { return config.get().arcade.marathon.expPerCorrect; },
+  get expFinisher() { return config.get().arcade.marathon.expFinisher; }
 };
 
 /* ------------------------------------------------------------------ multiplayer */
 
 const MP = {
-  roundMs: 20000,
-  maxPlayers: 8,
-  minRounds: 3,
-  maxRounds: 15,
-  maxAnte: 1000000,
-  lobbyTtl: 90 * 60 * 1000,
-  staleLobbyPlayer: 5 * 60 * 1000,
-  rewardCooldown: 20 * 60 * 1000,
-  winner: { yen: 4000, exp: 120 },
-  participant: { yen: 1000, exp: 40 }
+  get roundMs() { return config.get().arcade.multiplayer.roundMs; },
+  get maxPlayers() { return config.get().arcade.multiplayer.maxPlayers; },
+  get minRounds() { return config.get().arcade.multiplayer.minRounds; },
+  get maxRounds() { return config.get().arcade.multiplayer.maxRounds; },
+  get maxAnte() { return config.get().arcade.multiplayer.maxAnte; },
+  get lobbyTtl() { return config.get().arcade.multiplayer.lobbyTtlMin * 60 * 1000; },
+  get staleLobbyPlayer() { return config.get().arcade.multiplayer.stalePlayerMin * 60 * 1000; },
+  get rewardCooldown() { return config.get().arcade.multiplayer.rewardCooldownMin * 60 * 1000; },
+  get winner() { const m = config.get().arcade.multiplayer; return { yen: m.winnerYen, exp: m.winnerExp }; },
+  get participant() { const m = config.get().arcade.multiplayer; return { yen: m.participantYen, exp: m.participantExp }; }
 };
 
 function shuffle(array) {
@@ -351,8 +353,8 @@ function createLobby(userId, options = {}) {
     `).run(code, userId, mode, rounds, animeIds ? JSON.stringify(animeIds) : null, stamp, stamp, ante);
     db.prepare(`
       INSERT INTO guess_lobby_players (lobby_code, user_id, lives, score, answered, answer_index, correct, answered_at, eliminated, last_seen)
-      VALUES (?, ?, 3, 0, 0, NULL, 0, 0, 0, ?)
-    `).run(code, userId, stamp);
+      VALUES (?, ?, ?, 0, 0, NULL, 0, 0, 0, ?)
+    `).run(code, userId, config.get().arcade.multiplayer.lives, stamp);
   });
   return getLobbyState(code, userId);
 }
@@ -368,8 +370,8 @@ function joinLobby(userId, codeInput) {
     leaveAllLobbies(userId);
     db.prepare(`
       INSERT INTO guess_lobby_players (lobby_code, user_id, lives, score, answered, answer_index, correct, answered_at, eliminated, last_seen)
-      VALUES (?, ?, 3, 0, 0, NULL, 0, 0, 0, ?)
-    `).run(lobby.code, userId, now());
+      VALUES (?, ?, ?, 0, 0, NULL, 0, 0, 0, ?)
+    `).run(lobby.code, userId, config.get().arcade.multiplayer.lives, now());
   }
   db.prepare('UPDATE guess_lobbies SET updated_at = ? WHERE code = ?').run(now(), lobby.code);
   return getLobbyState(lobby.code, userId);
@@ -423,9 +425,9 @@ function startLobby(userId, codeInput) {
     `).run(JSON.stringify(question), stamp, stamp, ante * players.length, lobby.code);
     db.prepare(`
       UPDATE guess_lobby_players
-      SET lives = 3, score = 0, answered = 0, answer_index = NULL, correct = 0, answered_at = 0, eliminated = 0
+      SET lives = ?, score = 0, answered = 0, answer_index = NULL, correct = 0, answered_at = 0, eliminated = 0
       WHERE lobby_code = ?
-    `).run(lobby.code);
+    `).run(config.get().arcade.multiplayer.lives, lobby.code);
   });
   return getLobbyState(lobby.code, userId);
 }

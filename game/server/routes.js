@@ -26,6 +26,7 @@ const chat = require('./chat');
 const moderation = require('./moderation');
 const live = require('./live');
 const drops = require('./drops');
+const config = require('./config');
 
 const router = express.Router();
 const authBuckets = new Map();
@@ -107,7 +108,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v90';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v91';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -507,6 +508,19 @@ router.post('/moderation/drops', route((req, res) => {
   res.json(drops.spawnDrop({ characterId: Number(req.body?.characterId) || 0 }));
 }));
 
+// --- global game settings (every tunable in the game) ---
+router.get('/moderation/game-config', (req, res) => res.json(config.adminPayload()));
+
+router.patch('/moderation/game-config', route((req, res) => {
+  config.update(req.body?.settings || req.body || {});
+  res.json(config.adminPayload());
+}));
+
+router.post('/moderation/game-config/reset', route((req, res) => {
+  config.reset();
+  res.json(config.adminPayload());
+}));
+
 // --- server settings ---
 router.get('/moderation/settings', (req, res) => res.json(moderation.getSettings()));
 
@@ -518,7 +532,10 @@ router.use(auth.requireAuth);
 
 // --- live character drops: state poll + first-claim ---
 router.get('/drops/state', (req, res) => {
-  res.json(drops.getState(req.user.id));
+  res.json(drops.getState(req.user.id, {
+    before: req.query.before,
+    limit: req.query.limit
+  }));
 });
 
 router.post('/drops/claim', route((req, res) => {
@@ -568,7 +585,7 @@ router.get('/bootstrap', (req, res) => {
     tiers: summon.tierState(req.user.id),
     calls: earn.CALLS,
     idleOptions: earn.IDLE,
-    caps: { quests: 5, idle: 5 },
+    caps: config.caps(),
     rarity: game.RARITY,
     announcementsUnread: announcements.unreadCount(req.user.id),
     chatUnread: chat.unreadCount(req.user.id)
@@ -1064,7 +1081,7 @@ router.get('/earn', (req, res) => {
     idle: earn.IDLE,
     quests: game.getActiveQuests(req.user.id),
     idleWork: game.getIdleWork(req.user.id),
-    caps: { quests: 5, idle: 5 },
+    caps: config.caps(),
     serverTime: now()
   });
 });

@@ -26,6 +26,9 @@ const state = {
   market: { data: null, tab: 'browse', q: '', rarity: '', sort: 'ending', sell: { ids: new Set(), q: '', hours: 24, ask: { yen: '', en: '', ken: '' } } },
   work: null,
   drops: null,
+  dropsOlder: [],
+  dropsHasMore: false,
+  dropsScrollInit: false,
   dropsTimer: null,
   dropsSig: '',
   dropsSeen: new Set(),
@@ -1616,7 +1619,10 @@ async function renderView(view, request) {
     const data = await api('/drops/state');
     if (request !== state.viewRequest) return;
     state.drops = data;
-    state.dropsSig = dropsSignature(data.drops);
+    state.dropsOlder = [];
+    state.dropsHasMore = Boolean(data.hasMore);
+    state.dropsScrollInit = false;
+    state.dropsSig = dropsSignature(mergedDropList());
     renderDrops();
     startDropsPoll();
   } else if (view === 'guess') {
@@ -4145,15 +4151,55 @@ function dropsSignature(drops) {
   return (drops || []).map((drop) => `${drop.id}:${drop.status}:${drop.pickedBy ? drop.pickedBy.id : 0}`).join('|');
 }
 
+// Older pages loaded via "LOAD OLDER" are merged underneath the live tail so
+// the feed can reach back a full week without keeping thousands of cards live.
+function mergedDropList() {
+  const latest = state.drops?.drops || [];
+  const older = state.dropsOlder || [];
+  if (!older.length) return latest;
+  const latestIds = new Set(latest.map((drop) => drop.id));
+  const extra = older.filter((drop) => !latestIds.has(drop.id));
+  return [...extra, ...latest];
+}
+
+function dropsHasMore() {
+  if ((state.dropsOlder || []).length) return Boolean(state.dropsHasMore);
+  return Boolean(state.drops?.hasMore);
+}
+
 async function refreshDrops() {
   try {
     const data = await api('/drops/state');
     if (state.view !== 'drops') return;
     state.drops = data;
-    state.dropsSig = dropsSignature(data.drops);
+    if (!(state.dropsOlder || []).length) state.dropsHasMore = Boolean(data.hasMore);
+    state.dropsSig = dropsSignature(mergedDropList());
     renderDrops();
   } catch (_) {
     /* transient: the poll retries */
+  }
+}
+
+async function loadOlderDrops() {
+  const combined = mergedDropList();
+  if (!combined.length) return;
+  const before = combined[0].id;
+  const button = document.querySelector('[data-action="drops-older"]');
+  if (button) { button.disabled = true; button.textContent = 'LOADING…'; }
+  try {
+    const data = await api(`/drops/state?before=${before}&limit=60`);
+    if (state.view !== 'drops') return;
+    const known = new Set(mergedDropList().map((drop) => drop.id));
+    const fresh = (data.drops || []).filter((drop) => !known.has(drop.id));
+    state.dropsOlder = [...fresh, ...(state.dropsOlder || [])];
+    state.dropsHasMore = Boolean(data.hasMore);
+    state.dropsSig = dropsSignature(mergedDropList());
+    // Anchor the viewport so prepending older cards does not shift what the
+    // player is currently reading.
+    renderDrops({ anchor: true });
+  } catch (error) {
+    toast(error.message, 'error');
+    if (button) { button.disabled = false; button.textContent = 'LOAD OLDER DROPS'; }
   }
 }
 
@@ -4164,10 +4210,11 @@ function startDropsPoll() {
     try {
       const data = await api('/drops/state');
       if (state.view !== 'drops') return;
-      const changed = dropsSignature(data.drops) !== state.dropsSig;
       state.drops = data;
-      if (changed) {
-        state.dropsSig = dropsSignature(data.drops);
+      if (!(state.dropsOlder || []).length) state.dropsHasMore = Boolean(data.hasMore);
+      const sig = dropsSignature(mergedDropList());
+      if (sig !== state.dropsSig) {
+        state.dropsSig = sig;
         renderDrops();
       } else {
         paintDropsClocks();
@@ -4224,15 +4271,15 @@ function dropCard(drop, index) {
   </article>`;
 }
 
-function renderDrops() {
+function renderDrops(options = {}) {
   const data = state.drops;
   if (!data || state.view !== 'drops') return;
   const feed = document.querySelector('#drop-feed');
-  const fromBottom = feed ? feed.scrollHeight - feed.scrollTop : 0;
-  const drops = data.drops || [];
-  const chances = data.settings?.chances || {};
-  const nextIn = Math.max(0, Math.round(((data.nextSpawnAt || 0) - serverNow()) / 1000));
-  const liveCount = drops.filter((drop) => drop.status === 'active').length;
+  const prevTop = feed ? feed.scrollTop : 0;
+  const prevHeight = feed ? feed.scrollHeight : 0;
+  const firstRender = !state.dropsScrollInit;
+  const drops = mergedDropList();
+  const hasMore = dropsHasMore();
 
   $('#main').innerHTML = `
     <div class="stack drop-page">
@@ -4242,34 +4289,35 @@ function renderDrops() {
           <p class="eyebrow">ARCADE // LIVE DROPS</p>
           <h2>Character Drops</h2>
         </div>
-        <div class="drop-head-meta">
-          <span class="chip cyan">${liveCount} LIVE</span>
-          <span class="chip" id="drop-next">NEXT IN ${nextIn}s</span>
-        </div>
       </div>
-      <div class="drop-rules">First to press <b>CLAIM</b> keeps the character. Every drop vanishes ${data.settings?.claimSec || 10}s after it lands — misses stay in the log.</div>
-      <div class="drop-feed" id="drop-feed">${drops.length
+      <div class="drop-feed" id="drop-feed">${hasMore
+        ? '<button class="btn btn-ghost drop-older" data-action="drops-older">LOAD OLDER DROPS</button>'
+        : ''}${drops.length
         ? drops.map((drop, index) => dropCard(drop, index)).join('')
         : '<div class="empty">No drops yet — the first one is falling shortly.</div>'}</div>
-      <div class="drop-foot">
-        <span>CHANCES // COMMON ${Number(chances.Common ?? 90)}% · RARE ${Number(chances.Rare ?? 8)}% · EPIC ${Number(chances.Epic ?? 1.99)}% · LEGENDARY ${Number(chances.Legendary ?? 0.01)}%</span>
-        <span>FIRST CLAIM WINS · ${data.settings?.claimSec || 10}s WINDOW</span>
-      </div>
     </div>`;
 
   if (state.dropsSeen) drops.forEach((drop) => state.dropsSeen.add(drop.id));
 
+  // Never auto-scroll on new drops or claims: only the very first paint of the
+  // page jumps to the live tail. Later renders keep the player's scroll anchor.
   const newFeed = document.querySelector('#drop-feed');
   if (newFeed) {
-    const nearBottom = fromBottom < 140;
-    newFeed.scrollTop = newFeed.scrollHeight;
-    if (!nearBottom && fromBottom > 0) newFeed.scrollTop = newFeed.scrollHeight - fromBottom;
+    if (firstRender) {
+      newFeed.scrollTop = newFeed.scrollHeight;
+      state.dropsScrollInit = true;
+    } else if (options.anchor && feed) {
+      const added = newFeed.scrollHeight - prevHeight;
+      newFeed.scrollTop = prevTop + Math.max(0, added);
+    } else {
+      newFeed.scrollTop = prevTop;
+    }
   }
   hydrateIcons($('#main'));
 }
 
 // Cheap per-second refresh that does not re-render the feed (keeps images from
-// flickering): only countdown text, bars and the "next drop" chip move.
+// flickering): only countdown text and bars move.
 function paintDropsClocks() {
   if (state.view !== 'drops' || !state.drops) return;
   const nowMs = serverNow();
@@ -4283,8 +4331,6 @@ function paintDropsClocks() {
     const span = Math.max(1, expiresAt - createdAt);
     element.style.width = `${Math.max(0, Math.min(100, ((expiresAt - nowMs) / span) * 100)).toFixed(1)}%`;
   });
-  const next = document.querySelector('#drop-next');
-  if (next) next.textContent = `NEXT IN ${Math.max(0, Math.round(((state.drops.nextSpawnAt || 0) - nowMs) / 1000))}s`;
 }
 
 async function claimDrop(dropId) {
@@ -5521,7 +5567,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=90';
+      window.location.href = '/moderation.html?v=91';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);
@@ -6008,6 +6054,7 @@ async function handleAction(button) {
     if (action === 'trivia-open') return openTrivia();
   if (action === 'drops-open') return setView('drops', { navKey: 'arcade' });
   if (action === 'drops-back') return setView('arcade', { navKey: 'arcade' });
+if (action === 'drops-older') return loadOlderDrops();
   if (action === 'drop-claim') return claimDrop(Number(button.dataset.id));
     if (action === 'trivia-start') return startTrivia(button.dataset.difficulty || 'easy');
     if (action === 'trivia-answer') return answerTrivia(button.dataset.token, button.dataset.index);

@@ -1,10 +1,8 @@
 'use strict';
 
 const { db, tx, now, addActivity, notify, getUser } = require('./db');
+const config = require('./config');
 const {
-  TIERS,
-  BANNER_COST,
-  BANNER_PITY,
   randomRarity,
   randomCharacterForRarity,
   addCharacterToRoster,
@@ -19,7 +17,7 @@ function cooldownRemaining(lastPullAt, cooldown) {
 function tierState(userId) {
   const cooldowns = db.prepare('SELECT * FROM pull_cooldowns WHERE user_id = ?').all(userId);
   const map = new Map(cooldowns.map((row) => [row.tier_id, row.last_pull_at]));
-  return TIERS.map((tier) => ({
+  return config.tiers().map((tier) => ({
     ...tier,
     cooldownRemaining: cooldownRemaining(map.get(tier.id), tier.cooldown)
   }));
@@ -37,7 +35,7 @@ function pityRow(userId, bannerId) {
 }
 
 function pullTier(userId, tierId) {
-  const tier = TIERS.find((row) => row.id === tierId);
+  const tier = config.tiers().find((row) => row.id === tierId);
   if (!tier) {
     const error = new Error('Unknown summon tier.');
     error.code = 'NOT_FOUND';
@@ -103,7 +101,10 @@ function pullBanner(userId, bannerId, count = 1) {
     throw error;
   }
   const pulls = Number(count) === 10 ? 10 : 1;
-  const cost = (BANNER_COST[banner.kind] || BANNER_COST.ken)[pulls === 10 ? 'ten' : 'single'];
+  const bannerCfg = config.get().summon.banner;
+  const pityCfg = config.bannerPity();
+  const costs = config.bannerCost();
+  const cost = (costs[banner.kind] || costs.ken)[pulls === 10 ? 'ten' : 'single'];
   const currency = banner.kind === 'ken' ? 'ken' : 'yen';
   const user = getUser(userId);
   if (!user) throw new Error('User not found.');
@@ -140,7 +141,7 @@ function pullBanner(userId, bannerId, count = 1) {
         // HARD PITY — armed after a lost 50/50. No rolls in here: the counter
         // just charges and the featured is guaranteed when it fills.
         hardPity += 1;
-        if (hardPity >= BANNER_PITY.hardLimit) {
+        if (hardPity >= pityCfg.hardLimit) {
           rarity = 'Legendary';
           if (featuredIds.length) {
             characterId = featuredIds[0];
@@ -156,8 +157,8 @@ function pullBanner(userId, bannerId, count = 1) {
         // SOFT PITY — no legendary exists before the counter fills. The pull
         // that fills it rolls 50/50: featured Legendary, or a random Epic.
         softPity += 1;
-        if (softPity >= BANNER_PITY.softLimit) {
-          const winLegendary = Math.random() < 0.5;
+        if (softPity >= pityCfg.softLimit) {
+          const winLegendary = Math.random() < bannerCfg.featuredChance / 100;
           if (winLegendary) {
             rarity = 'Legendary';
             characterId = featuredIds.length ? featuredIds[0] : randomLegendary();
@@ -176,14 +177,14 @@ function pullBanner(userId, bannerId, count = 1) {
 
       if (!characterId) {
         // Pre-soft-pity pulls (and any empty-pool fallback) stay in the normal pool.
-        rarity = randomRarity({ Common: 50, Rare: 35, Epic: 15, Legendary: 0 });
+        rarity = randomRarity(bannerCfg.rates);
         characterId = randomCharacterForRarity(rarity);
         featured = false;
       }
       results.push({ characterId, rarity, featured });
     }
 
-    if (pulls === 10 && !results.some((row) => row.rarity === 'Epic' || row.rarity === 'Legendary')) {
+    if (pulls === 10 && bannerCfg.tenPullGuarantee && !results.some((row) => row.rarity === 'Epic' || row.rarity === 'Legendary')) {
       const replacement = randomCharacterForRarity('Epic');
       if (replacement) results[results.length - 1] = { characterId: replacement, rarity: 'Epic', featured: false };
     }

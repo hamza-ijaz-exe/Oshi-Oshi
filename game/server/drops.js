@@ -2,10 +2,11 @@
 
 // Karuta-style live character drops.
 //
-// The server spawns a character on a random interval (default 5-15s) while at
-// least one player is online. Every signed-in player sees the same drop and has
-// a short claim window (default 10s). The first claim wins the character for
-// keeps; unclaimed drops expire and stay in the history with no picker.
+// The server spawns a character on a random interval (default 5-15s) all the
+// time (even with nobody online) unless moderation pauses it. Every signed-in
+// player sees the same drop and has a short claim window (default 10s). The
+// first claim wins the character for keeps; unclaimed drops expire and stay in
+// the history with no picker. History is kept for one week.
 //
 // Rarity odds are rolled fresh for every drop from the configured chances
 // (default Common 90% / Rare 8% / Epic 1.99% / Legendary 0.01%).
@@ -22,12 +23,15 @@ const DEFAULTS = {
   chances: { Common: 90, Rare: 8, Epic: 1.99, Legendary: 0.01 }
 };
 
-const HISTORY_LIMIT = 40;
-const ADMIN_HISTORY_LIMIT = 60;
+const HISTORY_LIMIT = 60;
+const ADMIN_HISTORY_LIMIT = 100;
+const HISTORY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // keep / show one week
+const PURGE_INTERVAL_MS = 60 * 60 * 1000;
 
 const lastClaimAt = new Map(); // userId -> timestamp of last successful claim
 let ticker = null;
 let nextSpawnAt = 0;
+let lastPurgeAt = 0;
 
 function clampNum(value, fallback, min, max) {
   const n = Number(value);
@@ -169,10 +173,23 @@ function getDrop(dropId, viewerId) {
   return row ? shape(row, viewerId) : null;
 }
 
+// One-week retention: old claimed/expired drops are pruned so the table (and
+// the moderation history) never grow without bound while drops run 24/7.
+function purgeOld() {
+  const stamp = now();
+  if (stamp - lastPurgeAt < PURGE_INTERVAL_MS) return 0;
+  lastPurgeAt = stamp;
+  const info = db.prepare(
+    "DELETE FROM character_drops WHERE status <> 'active' AND created_at < ?"
+  ).run(stamp - HISTORY_WINDOW_MS);
+  return info.changes || 0;
+}
+
 function sweepExpired() {
   const info = db.prepare(
     "UPDATE character_drops SET status = 'expired' WHERE status = 'active' AND expires_at <= ?"
   ).run(now());
+  purgeOld();
   return info.changes || 0;
 }
 
@@ -260,16 +277,29 @@ function claim(userId, dropId) {
   return { drop, rosterId: granted.rosterId, rarity: granted.rarity };
 }
 
-function getState(viewerId) {
+function getState(viewerId, options = {}) {
   sweepExpired();
   const settings = getSettings();
+  const cutoff = now() - HISTORY_WINDOW_MS;
+  const before = Number(options.before) || 0;
+  const limit = Math.max(1, Math.min(120, Number(options.limit) || HISTORY_LIMIT));
+  const params = [cutoff];
+  let where = "(d.created_at >= ? OR d.status = 'active')";
+  if (before > 0) {
+    where += ' AND d.id < ?';
+    params.push(before);
+  }
   const rows = db.prepare(`
     ${DROP_SELECT}
+    WHERE ${where}
     ORDER BY d.id DESC LIMIT ?
-  `).all(HISTORY_LIMIT);
+  `).all(...params, limit + 1);
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
   return {
     serverTime: now(),
     nextSpawnAt,
+    hasMore,
     settings: {
       enabled: settings.enabled,
       claimSec: settings.claimSec,
@@ -277,7 +307,7 @@ function getState(viewerId) {
       maxGapSec: settings.maxGapSec,
       chances: settings.chances
     },
-    drops: rows.reverse().map((row) => shape(row, viewerId))
+    drops: page.reverse().map((row) => shape(row, viewerId))
   };
 }
 
@@ -298,14 +328,17 @@ function adminState() {
   `).all();
   const rows = db.prepare(`
     ${DROP_SELECT}
+    WHERE d.created_at >= ? OR d.status = 'active'
     ORDER BY d.id DESC LIMIT ?
-  `).all(ADMIN_HISTORY_LIMIT);
+  `).all(now() - HISTORY_WINDOW_MS, ADMIN_HISTORY_LIMIT);
+  const settings = getSettings();
 
   return {
     serverTime: now(),
     nextSpawnAt,
-    running: Boolean(ticker),
-    settings: getSettings(),
+    running: Boolean(ticker) && settings.enabled,
+    paused: !settings.enabled,
+    settings,
     stats: {
       total: Number(stats.total || 0),
       active: Number(stats.active || 0),
@@ -331,14 +364,14 @@ function tick() {
   try {
     sweepExpired();
     const settings = getSettings();
-    if (!settings.enabled) return;
     const stamp = now();
-    if (stamp < nextSpawnAt) return;
-    // Idle servers don't burn history: wait until somebody is online.
-    if (live.getOnline().length < 1) {
-      nextSpawnAt = stamp + 1000;
+    if (!settings.enabled) {
+      // Paused by moderation: keep the clock moving so resume starts fresh.
+      nextSpawnAt = stamp + randomGapMs(settings);
       return;
     }
+    if (stamp < nextSpawnAt) return;
+    // Drops keep falling even when nobody is online; they simply expire.
     spawnDrop({});
   } catch (error) {
     console.error('drops tick failed:', error.message || error);

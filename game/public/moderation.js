@@ -27,6 +27,10 @@ const state = {
   monitor: null,
   drops: null,
   dropsTimer: null,
+  gameConfig: null,
+  gsSaved: null,
+  gsDirty: false,
+  gsCategory: 'rewards',
   db: null,
   settings: null,
   logs: { logs: [], events: [] },
@@ -44,6 +48,7 @@ const SECTIONS = {
   economy: ['MARKET & MATCHES', 'Economy & Matches'],
   monitor: ['EYES ON SERVER', 'Watch & Monitor'],
   drops: ['CHARACTER DROPS', 'Live Drops'],
+  gamesettings: ['GLOBAL TUNING', 'Game Settings'],
   database: ['PERSISTENCE LAYER', 'Database'],
   server: ['HOST CONFIGURATION', 'Server Controls'],
   logs: ['DIAGNOSTICS', 'Logs']
@@ -308,6 +313,7 @@ async function loadSection(section) {
     else if (section === 'economy') await loadEconomy();
     else if (section === 'monitor') await loadMonitor();
     else if (section === 'drops') await loadDrops();
+    else if (section === 'gamesettings') await loadGameSettings();
     else if (section === 'database') await loadDb();
     else if (section === 'server') await loadSettings();
     else if (section === 'logs') await loadLogs();
@@ -1526,8 +1532,11 @@ function renderDropsAdmin() {
         <div class="panel-head"><h3>Drop settings</h3><span class="chip ${s.enabled ? 'green' : ''}">${s.enabled ? 'RUNNING' : 'PAUSED'}</span></div>
         <div class="panel-body stack">
           <div class="row-between">
-            <div><strong>Automatic drops</strong><div class="cell-sub">Spawn a character while at least one player is online.</div></div>
-            <select class="input" id="drops-enabled" style="width:auto"><option value="1" ${s.enabled ? 'selected' : ''}>ON</option><option value="0" ${s.enabled ? '' : 'selected'}>OFF</option></select>
+            <div><strong>Automatic drops</strong><div class="cell-sub">Drops keep falling 24/7 (even with nobody online) unless paused here.</div></div>
+            <div class="row">
+              <select class="input" id="drops-enabled" style="width:auto"><option value="1" ${s.enabled ? 'selected' : ''}>ON</option><option value="0" ${s.enabled ? '' : 'selected'}>OFF</option></select>
+              <button class="btn ${s.enabled ? 'btn-ghost' : 'btn-primary'}" data-act="toggle-drops">${s.enabled ? 'PAUSE DROPS' : 'RESUME DROPS'}</button>
+            </div>
           </div>
           <div class="grid grid-3">
             <label class="field"><span>MIN GAP (SEC)</span><input class="input" id="drops-min" type="number" min="1" max="3600" value="${num(s.minGapSec)}"></label>
@@ -1567,6 +1576,328 @@ function renderDropsAdmin() {
       </table></div>
     </div>`;
   wireCharacterPicker('pick-drop');
+}
+
+// ===== Game Settings (every tunable value in the game) =====
+const GS_RARITIES = ['Common', 'Rare', 'Epic', 'Legendary'];
+const GS_QUEST_KEYS = ['easy', 'normal', 'hard', 'extreme'];
+const GS_TRIVIA_KEYS = ['easy', 'medium', 'hard'];
+const GS_IDLE_KEYS = ['1', '4', '8'];
+
+function gsClone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function gsGetPath(obj, path) {
+  return path.split('.').reduce((acc, key) => (acc == null ? undefined : acc[key]), obj);
+}
+
+function gsSetPath(obj, path, value) {
+  const keys = path.split('.');
+  let cur = obj;
+  for (let i = 0; i < keys.length - 1; i += 1) {
+    const key = keys[i];
+    if (cur[key] === undefined || cur[key] === null || typeof cur[key] !== 'object') {
+      cur[key] = /^\d+$/.test(keys[i + 1]) ? [] : {};
+    }
+    cur = cur[key];
+  }
+  cur[keys[keys.length - 1]] = value;
+}
+
+function gsInput(path, value, opts = {}) {
+  const type = opts.type || 'num';
+  if (type === 'bool') {
+    return `<select class="input" data-gs-path="${esc(path)}" data-gs-type="bool">
+      <option value="1" ${value ? 'selected' : ''}>ON</option>
+      <option value="0" ${value ? '' : 'selected'}>OFF</option>
+    </select>`;
+  }
+  if (type === 'text') {
+    return `<input class="input" data-gs-path="${esc(path)}" data-gs-type="text" autocomplete="off" value="${esc(value)}">`;
+  }
+  if (type === 'list') {
+    return `<input class="input" data-gs-path="${esc(path)}" data-gs-type="list" autocomplete="off" value="${esc((value || []).join(', '))}">`;
+  }
+  const step = opts.step || (type === 'int' ? '1' : 'any');
+  return `<input class="input" data-gs-path="${esc(path)}" data-gs-type="${type}" type="number" step="${step}" value="${Number(value)}">`;
+}
+
+function gsField(path, label, value, opts = {}) {
+  return `<label class="field gs-field"><span>${esc(label)}</span>${gsInput(path, value, opts)}${opts.hint ? `<em class="gs-hint">${esc(opts.hint)}</em>` : ''}</label>`;
+}
+
+function gsRow(title, cells) {
+  return `<div class="gs-row">
+    <div class="gs-row-title">${esc(title)}</div>
+    <div class="gs-row-fields">${cells.join('')}</div>
+  </div>`;
+}
+
+function gsGroup(title, hint, body, cols = 4) {
+  return `<section class="gs-group">
+    <div class="gs-group-head">
+      <h3>${esc(title)}</h3>
+      ${hint ? `<p class="cell-sub">${esc(hint)}</p>` : ''}
+    </div>
+    <div class="gs-grid gs-grid-${cols}">${body}</div>
+  </section>`;
+}
+
+function gsCategories(s) {
+  const rarities = GS_RARITIES;
+  const categories = [];
+
+  categories.push({
+    id: 'rewards',
+    label: 'Rewards',
+    blurb: 'Daily login streak and weekly supply payouts',
+    html: `${gsGroup('Daily login rewards', '7-day cycle. Every day pays Yen, EN and Ken - set a currency to 0 to skip it.', s.rewards.daily.map((row, i) => gsRow(`Day ${row.day}`, [
+      gsField(`rewards.daily.${i}.yen`, 'Yen', row.yen, { type: 'num' }),
+      gsField(`rewards.daily.${i}.en`, 'EN', row.en, { type: 'num' }),
+      gsField(`rewards.daily.${i}.ken`, 'Ken', row.ken, { type: 'num' })
+    ])).join(''), 1)}
+    ${gsGroup('Weekly supply', 'Claimed once per UTC week.', [
+      gsField('rewards.weekly.yen', 'Yen', s.rewards.weekly.yen, { type: 'num' }),
+      gsField('rewards.weekly.en', 'EN', s.rewards.weekly.en, { type: 'num' }),
+      gsField('rewards.weekly.ken', 'Ken', s.rewards.weekly.ken, { type: 'num' })
+    ].join(''), 3)}`
+  });
+
+  categories.push({
+    id: 'summon',
+    label: 'Summon',
+    blurb: 'Standard pull tiers, Ken banner prices, odds and pity',
+    html: `${gsGroup('Standard summon tiers', 'Cost is in Yen. Cooldown is in minutes. Rarity weights are relative percentages per pull (0 removes that rarity).', s.summon.tiers.map((tier, i) => gsRow(tier.name, [
+      gsField(`summon.tiers.${i}.name`, 'Name', tier.name, { type: 'text' }),
+      gsField(`summon.tiers.${i}.cost`, 'Cost (Yen)', tier.cost, { type: 'num' }),
+      gsField(`summon.tiers.${i}.cooldownMin`, 'Cooldown (min)', tier.cooldownMin, { type: 'num' }),
+      ...rarities.map((rarity) => gsField(`summon.tiers.${i}.weights.${rarity}`, `${rarity} %`, tier.weights[rarity], { type: 'num' }))
+    ])).join(''), 1)}
+    ${gsGroup('Ken banner summon', 'Both banner slots charge Ken. Soft pity rolls the featured chance; losing it arms hard pity for a guaranteed featured. Normal pulls use the rates below.', [
+      gsField('summon.banner.singleCost', 'Single pull (Ken)', s.summon.banner.singleCost, { type: 'num' }),
+      gsField('summon.banner.tenCost', 'Ten pull (Ken)', s.summon.banner.tenCost, { type: 'num' }),
+      gsField('summon.banner.softLimit', 'Soft pity pulls', s.summon.banner.softLimit, { type: 'int' }),
+      gsField('summon.banner.hardLimit', 'Hard pity pulls', s.summon.banner.hardLimit, { type: 'int' }),
+      gsField('summon.banner.rampStart', 'Pity start', s.summon.banner.rampStart, { type: 'int' }),
+      gsField('summon.banner.featuredChance', 'Featured win %', s.summon.banner.featuredChance, { type: 'num' }),
+      gsField('summon.banner.tenPullGuarantee', '10-pull Epic+ guarantee', s.summon.banner.tenPullGuarantee, { type: 'bool' }),
+      ...rarities.map((rarity) => gsField(`summon.banner.rates.${rarity}`, `${rarity} %`, s.summon.banner.rates[rarity], { type: 'num' }))
+    ].join(''), 5)}`
+  });
+
+  categories.push({
+    id: 'needs',
+    label: 'Needs & Rarity',
+    blurb: 'Hunger, energy, trust drift, feeding, resting and rarity economy',
+    html: `${gsGroup('Hunger, energy & trust', 'Drain rates are per hour (a full bar drains over that many hours). Trust drift is per hour: zero-bar / low (< threshold) / mid / high (>= threshold) values. Feeding and resting restore the listed amounts.', [
+      gsField('needs.hungerHours', 'Hunger hours to empty', s.needs.hungerHours, { type: 'num' }),
+      gsField('needs.energyHours', 'Energy hours to empty', s.needs.energyHours, { type: 'num' }),
+      gsField('needs.lowThreshold', 'Low threshold', s.needs.lowThreshold, { type: 'num' }),
+      gsField('needs.highThreshold', 'High threshold', s.needs.highThreshold, { type: 'num' }),
+      gsField('needs.trustZeroPerHour', 'Trust loss /h (zero bar)', s.needs.trustZeroPerHour, { type: 'num' }),
+      gsField('needs.trustLowPerHour', 'Trust loss /h (low)', s.needs.trustLowPerHour, { type: 'num' }),
+      gsField('needs.trustMidPerHour', 'Trust loss /h (mid)', s.needs.trustMidPerHour, { type: 'num' }),
+      gsField('needs.trustHighPerHour', 'Trust gain /h (high)', s.needs.trustHighPerHour, { type: 'num' }),
+      gsField('needs.restMinutes', 'Rest duration (min)', s.needs.restMinutes, { type: 'num' }),
+      gsField('needs.restEnergy', 'Rest energy restore', s.needs.restEnergy, { type: 'num' }),
+      gsField('needs.restTrust', 'Rest trust restore', s.needs.restTrust, { type: 'num' }),
+      gsField('needs.feedRestore', 'Feed hunger restore', s.needs.feedRestore, { type: 'num' }),
+      gsField('needs.feedTrust', 'Feed trust gain', s.needs.feedTrust, { type: 'num' }),
+      gsField('needs.upkeepTrustLoss', 'Upkeep shortfall trust loss', s.needs.upkeepTrustLoss, { type: 'num' })
+    ].join(''), 4)}
+    ${gsGroup('Rarity values', 'Feed cost and upkeep are in Yen. Sell is the instant-sell value. Base power feeds combat/rating. Need multiplier scales how fast that rarity drains hunger and energy.', rarities.map((rarity) => gsRow(rarity, [
+      gsField(`rarity.${rarity}.feed`, 'Feed cost (Yen)', s.rarity[rarity].feed, { type: 'num' }),
+      gsField(`rarity.${rarity}.upkeep`, 'Upkeep (Yen)', s.rarity[rarity].upkeep, { type: 'num' }),
+      gsField(`rarity.${rarity}.sell`, 'Sell value (Yen)', s.rarity[rarity].sell, { type: 'num' }),
+      gsField(`rarity.${rarity}.basePower`, 'Base power', s.rarity[rarity].basePower, { type: 'num' }),
+      gsField(`rarity.${rarity}.needMult`, 'Need multiplier', s.rarity[rarity].needMult, { type: 'num' })
+    ])).join(''), 1)}`
+  });
+
+  categories.push({
+    id: 'work',
+    label: 'Work',
+    blurb: 'Expedition quests, idle shifts, limits and modifiers',
+    html: `${gsGroup('Expedition quests', 'Duration is in minutes. Energy is spent on deploy. Reward and EXP are paid on success; consolation % is paid on failure.', GS_QUEST_KEYS.map((key) => gsRow(`${key[0].toUpperCase()}${key.slice(1)}`, [
+      gsField(`work.quests.${key}.durationMin`, 'Duration (min)', s.work.quests[key].durationMin, { type: 'num' }),
+      gsField(`work.quests.${key}.energy`, 'Energy', s.work.quests[key].energy, { type: 'num' }),
+      gsField(`work.quests.${key}.reward`, 'Reward (Yen)', s.work.quests[key].reward, { type: 'num' }),
+      gsField(`work.quests.${key}.exp`, 'EXP', s.work.quests[key].exp, { type: 'num' }),
+      gsField(`work.quests.${key}.chance`, 'Base chance %', s.work.quests[key].chance, { type: 'num' })
+    ])).join(''), 1)}
+    ${gsGroup('Idle shifts', 'Fixed-duration shifts. Duration in minutes; reward is paid in Yen on claim.', GS_IDLE_KEYS.map((key) => gsRow(`${key} hour`, [
+      gsField(`work.idle.${key}.label`, 'Label', s.work.idle[key].label, { type: 'text' }),
+      gsField(`work.idle.${key}.durationMin`, 'Duration (min)', s.work.idle[key].durationMin, { type: 'num' }),
+      gsField(`work.idle.${key}.energy`, 'Energy', s.work.idle[key].energy, { type: 'num' }),
+      gsField(`work.idle.${key}.yen`, 'Reward (Yen)', s.work.idle[key].yen, { type: 'num' }),
+      gsField(`work.idle.${key}.exp`, 'EXP', s.work.idle[key].exp, { type: 'num' })
+    ])).join(''), 1)}
+    ${gsGroup('Limits & modifiers', 'Maximum active quests / idle shifts per player, failed-quest consolation %, the rarity bonus added per rarity tier to quest success chance, and the chance clamp bounds.', [
+      gsField('work.caps.quests', 'Max active quests', s.work.caps.quests, { type: 'int' }),
+      gsField('work.caps.idle', 'Max active idle shifts', s.work.caps.idle, { type: 'int' }),
+      gsField('work.consolationPct', 'Quest fail consolation %', s.work.consolationPct, { type: 'num' }),
+      gsField('work.rarityChanceBonus', 'Rarity chance bonus / tier', s.work.rarityChanceBonus, { type: 'num' }),
+      gsField('work.minChance', 'Min quest chance %', s.work.minChance, { type: 'num' }),
+      gsField('work.maxChance', 'Max quest chance %', s.work.maxChance, { type: 'num' })
+    ].join(''), 3)}`
+  });
+
+  categories.push({
+    id: 'arcade',
+    label: 'Arcade',
+    blurb: 'Trivia, target decryption, reflex grid, gamble, gauntlet and multiplayer guess',
+    html: `${gsGroup('Anime Trivia', 'Payout and cooldown per difficulty (cooldown in seconds).', GS_TRIVIA_KEYS.map((key) => gsRow(`${key[0].toUpperCase()}${key.slice(1)}`, [
+      gsField(`arcade.trivia.${key}.yen`, 'Reward (Yen)', s.arcade.trivia[key].yen, { type: 'num' }),
+      gsField(`arcade.trivia.${key}.exp`, 'EXP', s.arcade.trivia[key].exp, { type: 'num' }),
+      gsField(`arcade.trivia.${key}.cooldownSec`, 'Cooldown (sec)', s.arcade.trivia[key].cooldownSec, { type: 'num' })
+    ])).join(''), 1)}
+    ${gsGroup('Target Decryption (guess the character)', 'Cooldown in seconds, reward in Yen/EXP, session length in minutes, minimum AniList favourites for a character to be eligible.', [
+      gsField('arcade.guess.cooldownSec', 'Cooldown (sec)', s.arcade.guess.cooldownSec, { type: 'num' }),
+      gsField('arcade.guess.yen', 'Reward (Yen)', s.arcade.guess.yen, { type: 'num' }),
+      gsField('arcade.guess.exp', 'EXP', s.arcade.guess.exp, { type: 'num' }),
+      gsField('arcade.guess.sessionMin', 'Session (min)', s.arcade.guess.sessionMin, { type: 'num' }),
+      gsField('arcade.guess.minFavourites', 'Min favourites', s.arcade.guess.minFavourites, { type: 'int' })
+    ].join(''), 5)}
+    ${gsGroup('Reflex Grid', 'Reward = min(max Yen, base Yen + hits x per-hit Yen). Cooldown and round duration in seconds.', [
+      gsField('arcade.reflex.cooldownSec', 'Cooldown (sec)', s.arcade.reflex.cooldownSec, { type: 'num' }),
+      gsField('arcade.reflex.durationSec', 'Round duration (sec)', s.arcade.reflex.durationSec, { type: 'num' }),
+      gsField('arcade.reflex.targets', 'Targets', s.arcade.reflex.targets, { type: 'int' }),
+      gsField('arcade.reflex.maxYen', 'Max reward (Yen)', s.arcade.reflex.maxYen, { type: 'num' }),
+      gsField('arcade.reflex.baseYen', 'Base reward (Yen)', s.arcade.reflex.baseYen, { type: 'num' }),
+      gsField('arcade.reflex.perHitYen', 'Per-hit reward (Yen)', s.arcade.reflex.perHitYen, { type: 'num' }),
+      gsField('arcade.reflex.exp', 'EXP', s.arcade.reflex.exp, { type: 'num' })
+    ].join(''), 4)}
+    ${gsGroup('Gamble', 'Bet limits in Yen. Dice pays bet x multiplier on a correct face; coin pays bet x multiplier.', [
+      gsField('arcade.gamble.minBet', 'Min bet (Yen)', s.arcade.gamble.minBet, { type: 'num' }),
+      gsField('arcade.gamble.maxBet', 'Max bet (Yen)', s.arcade.gamble.maxBet, { type: 'num' }),
+      gsField('arcade.gamble.diceMultiplier', 'Dice multiplier', s.arcade.gamble.diceMultiplier, { type: 'num', step: '0.1' }),
+      gsField('arcade.gamble.coinMultiplier', 'Coin multiplier', s.arcade.gamble.coinMultiplier, { type: 'num', step: '0.1' })
+    ].join(''), 4)}
+    ${gsGroup('Guess Gauntlet (solo marathon)', 'Rounds, cooldown (min), session length (min), per-correct payout, per-wrong penalty, perfect-run bonus and EXP.', [
+      gsField('arcade.marathon.rounds', 'Rounds', s.arcade.marathon.rounds, { type: 'int' }),
+      gsField('arcade.marathon.cooldownMin', 'Cooldown (min)', s.arcade.marathon.cooldownMin, { type: 'num' }),
+      gsField('arcade.marathon.sessionMin', 'Session (min)', s.arcade.marathon.sessionMin, { type: 'num' }),
+      gsField('arcade.marathon.correctYen', 'Correct (Yen)', s.arcade.marathon.correctYen, { type: 'num' }),
+      gsField('arcade.marathon.wrongYen', 'Wrong penalty (Yen)', s.arcade.marathon.wrongYen, { type: 'num' }),
+      gsField('arcade.marathon.perfectYen', 'Perfect bonus (Yen)', s.arcade.marathon.perfectYen, { type: 'num' }),
+      gsField('arcade.marathon.expPerCorrect', 'EXP / correct', s.arcade.marathon.expPerCorrect, { type: 'num' }),
+      gsField('arcade.marathon.expFinisher', 'Finisher EXP', s.arcade.marathon.expFinisher, { type: 'num' })
+    ].join(''), 4)}
+    ${gsGroup('Multiplayer Guess', 'Round timer in ms. Ante cap in Yen. Lobby TTL and reward cooldown in minutes; stale player timeout also in minutes.', [
+      gsField('arcade.multiplayer.roundMs', 'Round timer (ms)', s.arcade.multiplayer.roundMs, { type: 'num' }),
+      gsField('arcade.multiplayer.maxPlayers', 'Max players', s.arcade.multiplayer.maxPlayers, { type: 'int' }),
+      gsField('arcade.multiplayer.minRounds', 'Min rounds', s.arcade.multiplayer.minRounds, { type: 'int' }),
+      gsField('arcade.multiplayer.maxRounds', 'Max rounds', s.arcade.multiplayer.maxRounds, { type: 'int' }),
+      gsField('arcade.multiplayer.lives', 'Lives', s.arcade.multiplayer.lives, { type: 'int' }),
+      gsField('arcade.multiplayer.maxAnte', 'Max ante (Yen)', s.arcade.multiplayer.maxAnte, { type: 'num' }),
+      gsField('arcade.multiplayer.lobbyTtlMin', 'Lobby TTL (min)', s.arcade.multiplayer.lobbyTtlMin, { type: 'num' }),
+      gsField('arcade.multiplayer.stalePlayerMin', 'Stale player (min)', s.arcade.multiplayer.stalePlayerMin, { type: 'num' }),
+      gsField('arcade.multiplayer.rewardCooldownMin', 'Reward cooldown (min)', s.arcade.multiplayer.rewardCooldownMin, { type: 'num' }),
+      gsField('arcade.multiplayer.winnerYen', 'Winner (Yen)', s.arcade.multiplayer.winnerYen, { type: 'num' }),
+      gsField('arcade.multiplayer.winnerExp', 'Winner EXP', s.arcade.multiplayer.winnerExp, { type: 'num' }),
+      gsField('arcade.multiplayer.participantYen', 'Participant (Yen)', s.arcade.multiplayer.participantYen, { type: 'num' }),
+      gsField('arcade.multiplayer.participantExp', 'Participant EXP', s.arcade.multiplayer.participantExp, { type: 'num' })
+    ].join(''), 4)}`
+  });
+
+  categories.push({
+    id: 'market',
+    label: 'Market',
+    blurb: 'Listing fees, durations, price caps, Ken exchange rate and auction starting bids',
+    html: `${gsGroup('Listing fees', 'Fee = max(min fee, base by rarity + value x fee % + hour steps x step fee). Fee % is a percentage of total listing value.', [
+      ...rarities.map((rarity) => gsField(`market.feeBases.${rarity}`, `${rarity} base fee (Yen)`, s.market.feeBases[rarity], { type: 'num' })),
+      gsField('market.feePercent', 'Fee % of value', s.market.feePercent, { type: 'num', step: '0.1' }),
+      gsField('market.hourStepFee', 'Hour step fee (Yen)', s.market.hourStepFee, { type: 'num' }),
+      gsField('market.minFee', 'Minimum fee (Yen)', s.market.minFee, { type: 'num' }),
+      gsField('market.hourStepHours', 'Hours per step', s.market.hourStepHours, { type: 'num' })
+    ].join(''), 4)}
+    ${gsGroup('Listing limits & exchange', 'Duration options are comma-separated hours (the first is the minimum, the last is the maximum). Price caps apply per currency. Ken exchange rate is how many Yen one Ken costs.', [
+      gsField('market.hourOptions', 'Duration options (hours)', s.market.hourOptions, { type: 'list' }),
+      gsField('market.maxBatch', 'Max characters / listing', s.market.maxBatch, { type: 'int' }),
+      gsField('market.maxPrice.yen', 'Max Yen price', s.market.maxPrice.yen, { type: 'num' }),
+      gsField('market.maxPrice.en', 'Max EN price', s.market.maxPrice.en, { type: 'num' }),
+      gsField('market.maxPrice.ken', 'Max Ken price', s.market.maxPrice.ken, { type: 'num' }),
+      gsField('market.kenRate', 'Ken exchange rate (Yen)', s.market.kenRate, { type: 'num' })
+    ].join(''), 4)}
+    ${gsGroup('Auction starting bids', 'First bid required when a character is listed at auction, per rarity.', rarities.map((rarity) => gsField(`market.auctionStart.${rarity}`, `${rarity} (Yen)`, s.market.auctionStart[rarity], { type: 'num' })).join(''), 4)}`
+  });
+
+  return categories;
+}
+
+async function loadGameSettings() {
+  const data = await api('/moderation/game-config');
+  state.gameConfig = data;
+  state.gsSaved = gsClone(data.settings);
+  state.gsDirty = false;
+  renderGameSettings();
+}
+
+function gsRefreshDirty() {
+  if (!state.gameConfig) return false;
+  const dirty = JSON.stringify(state.gameConfig.settings) !== JSON.stringify(state.gsSaved);
+  state.gsDirty = dirty;
+  const chip = $('#gs-dirty');
+  if (chip) {
+    chip.textContent = dirty ? 'UNSAVED CHANGES' : 'SYNCED';
+    chip.classList.toggle('gold', dirty);
+  }
+  return dirty;
+}
+
+function gsOnEdit(event) {
+  const el = event.target.closest('[data-gs-path]');
+  if (!el || !state.gameConfig) return;
+  const path = el.dataset.gsPath;
+  const type = el.dataset.gsType;
+  let value;
+  if (type === 'bool') value = el.value === '1';
+  else if (type === 'text') value = el.value;
+  else if (type === 'list') {
+    value = el.value.split(',').map((part) => Number(part.trim())).filter((n) => Number.isFinite(n) && n > 0);
+  } else {
+    if (el.value === '') return; // keep the previous value while the field is empty
+    const n = Number(el.value);
+    if (!Number.isFinite(n)) return;
+    value = type === 'int' ? Math.round(n) : n;
+  }
+  gsSetPath(state.gameConfig.settings, path, value);
+  gsRefreshDirty();
+}
+
+function renderGameSettings() {
+  const data = state.gameConfig;
+  if (!data) return;
+  const categories = gsCategories(data.settings);
+  if (!categories.some((cat) => cat.id === state.gsCategory)) state.gsCategory = categories[0].id;
+  const active = categories.find((cat) => cat.id === state.gsCategory);
+  const dirty = JSON.stringify(data.settings) !== JSON.stringify(state.gsSaved);
+  state.gsDirty = dirty;
+
+  $('#mod-main').innerHTML = `
+    <div class="panel">
+      <div class="panel-body stack">
+        <div class="row-between wrap">
+          <div>
+            <p class="eyebrow">LIVE GAME TUNING // APPLIES TO ALL PLAYERS</p>
+            <h3 style="margin:4px 0 2px">Game Settings</h3>
+            <p class="cell-sub" style="max-width:760px">Every tunable value in Oshi Oshi: rewards, summon prices and chances, need drain rates, rarity economy, work rewards, arcade payouts and market fees. Changes apply on save; out-of-range values are clamped safely by the server.</p>
+          </div>
+          <div class="row wrap">
+            <span class="chip ${dirty ? 'gold' : ''}" id="gs-dirty">${dirty ? 'UNSAVED CHANGES' : 'SYNCED'}</span>
+            <button class="btn btn-ghost" data-act="gs-reload">RELOAD</button>
+            <button class="btn btn-primary" data-act="gs-save">SAVE ALL CHANGES</button>
+            <button class="btn btn-ghost" data-act="gs-reset">RESET TO DEFAULTS</button>
+          </div>
+        </div>
+        <div class="gs-tabs">${categories.map((cat) => `<button class="gs-tab ${cat.id === active.id ? 'active' : ''}" data-gs-cat="${cat.id}">${esc(cat.label)}</button>`).join('')}</div>
+      </div>
+    </div>
+    <div class="panel gs-panel">
+      <div class="panel-head"><h3>${esc(active.label)}</h3><span class="chip">${esc(active.blurb)}</span></div>
+      <div class="panel-body stack gs-body">${active.html}</div>
+    </div>`;
 }
 
 async function loadDb() {
@@ -1751,6 +2082,43 @@ async function handleAction(action, button) {
       };
       await run('Drop settings saved.', () => api('/moderation/drops/settings', { method: 'PATCH', body }));
       return loadDrops();
+    }
+
+    case 'toggle-drops': {
+      const enabled = !(state.drops?.settings?.enabled);
+      await run(enabled ? 'Drops resumed.' : 'Drops paused.', () => api('/moderation/drops/settings', { method: 'PATCH', body: { enabled } }));
+      return loadDrops();
+    }
+
+    case 'gs-save': {
+      if (!state.gameConfig) return;
+      try {
+        const result = await run('Game settings saved - live for every player.', () => api('/moderation/game-config', {
+          method: 'PATCH',
+          body: { settings: gsClone(state.gameConfig.settings) }
+        }));
+        state.gameConfig = result;
+        state.gsSaved = gsClone(result.settings);
+        state.gsDirty = false;
+        renderGameSettings();
+      } catch (_) { /* toast already shown */ }
+      return;
+    }
+
+    case 'gs-reload':
+      return loadGameSettings();
+
+    case 'gs-reset': {
+      if (!await confirmBox('Reset every game setting (rewards, summon, needs, work, arcade, market) back to the defaults? This applies to all players immediately.', { title: 'Reset game settings', danger: true })) return;
+      try {
+        const result = await run('Game settings reset to defaults.', () => api('/moderation/game-config/reset', { method: 'POST', body: {} }));
+        state.gameConfig = result;
+        state.gsSaved = gsClone(result.settings);
+        state.gsDirty = false;
+        state.gsCategory = 'rewards';
+        renderGameSettings();
+      } catch (_) { /* toast already shown */ }
+      return;
     }
 
     case 'drop-now': {
@@ -1985,8 +2353,28 @@ function bind() {
     if (event.target.closest('[data-close]')) closeModal();
   });
 
+  $('#mod-main').addEventListener('input', gsOnEdit);
+  $('#mod-main').addEventListener('change', gsOnEdit);
+
   $('#mod-main').addEventListener('click', async (event) => {
     const target = event.target;
+    const gsTab = target.closest('[data-gs-cat]');
+    if (gsTab) {
+      state.gsCategory = gsTab.dataset.gsCat;
+      return renderGameSettings();
+    }
+    // Character picker suggestions also render inside #mod-main (drops, game
+    // settings, ...), so resolve picks here as well as in modals.
+    const pick = target.closest('[data-pick-id]');
+    if (pick) {
+      const input = $(`#${pick.dataset.pickInput}`);
+      const hidden = $(`#${pick.dataset.pickInput}-id`);
+      const list = $(`#${pick.dataset.pickInput}-list`);
+      if (input) input.value = pick.dataset.pickName || '';
+      if (hidden) hidden.value = pick.dataset.pickId;
+      if (list) list.innerHTML = '';
+      return;
+    }
     const gotoBtn = target.closest('[data-goto]');
     if (gotoBtn) return goto(gotoBtn.dataset.goto);
 

@@ -16,127 +16,29 @@ const {
   normalizeRow
 } = require('./db');
 const { publicUser } = require('./auth');
+const config = require('./config');
 
 const events = new EventEmitter();
 
+// Game tunables live in ./config (editable from the moderation console).
 const RARITIES = ['Common', 'Rare', 'Epic', 'Legendary'];
 
-const RARITY = {
-  Common: {
-    label: 'Common',
-    color: '#9ca3af',
-    tier: 1,
-    feed: 100,
-    upkeep: 100,
-    sell: 900,
-    basePower: 320,
-    needMult: 1
-  },
-  Rare: {
-    label: 'Rare',
-    color: '#4cd7f6',
-    tier: 2,
-    feed: 300,
-    upkeep: 300,
-    sell: 3200,
-    basePower: 900,
-    needMult: 1.1
-  },
-  Epic: {
-    label: 'Epic',
-    color: '#c084fc',
-    tier: 3,
-    feed: 900,
-    upkeep: 900,
-    sell: 11000,
-    basePower: 2400,
-    needMult: 1.25
-  },
-  Legendary: {
-    label: 'Legendary',
-    color: '#ffb95f',
-    tier: 4,
-    feed: 2400,
-    upkeep: 2400,
-    sell: 42000,
-    basePower: 7200,
-    needMult: 1.45
-  }
-};
+// Live proxy: every property read pulls the current config value, so rarity
+// costs/power/need multipliers react immediately to moderation edits.
+const RARITY = new Proxy({}, {
+  get(_, key) { return config.get().rarity[key]; },
+  ownKeys() { return RARITIES; },
+  getOwnPropertyDescriptor() { return { enumerable: true, configurable: true }; }
+});
 
 // Trust drift per hour (negative = losing trust). Higher rarity drains faster.
 function trustDriftPerHour(hunger, energy, mult) {
-  if (hunger <= 0 || energy <= 0) return -5 * mult;
-  if (hunger < 35 || energy < 35) return -1.5 * mult;
-  if (hunger >= 70 && energy >= 70) return 2;
-  return -0.3;
+  const n = config.get().needs;
+  if (hunger <= 0 || energy <= 0) return -n.trustZeroPerHour * mult;
+  if (hunger < n.lowThreshold || energy < n.lowThreshold) return -n.trustLowPerHour * mult;
+  if (hunger >= n.highThreshold && energy >= n.highThreshold) return n.trustHighPerHour;
+  return -n.trustMidPerHour;
 }
-
-const TIERS = [
-  {
-    id: 'cadet',
-    name: 'Spark Pull',
-    code: 'T1',
-    description: '90% Common / 10% Rare',
-    currency: 'yen',
-    cost: 10000,
-    cooldown: 10 * 60 * 1000,
-    weights: { Common: 90, Rare: 10, Epic: 0, Legendary: 0 }
-  },
-  {
-    id: 'specops',
-    name: 'Surge Pull',
-    code: 'T2',
-    description: '55% Common / 41% Rare / 4% Epic',
-    currency: 'yen',
-    cost: 50000,
-    cooldown: 2 * 60 * 60 * 1000,
-    weights: { Common: 55, Rare: 41, Epic: 4, Legendary: 0 }
-  },
-  {
-    id: 'shadow',
-    name: 'Phantom Pull',
-    code: 'T3',
-    description: '80% Rare / 16% Epic / 4% Legendary',
-    currency: 'yen',
-    cost: 200000,
-    cooldown: 6 * 60 * 60 * 1000,
-    weights: { Common: 0, Rare: 80, Epic: 16, Legendary: 4 }
-  },
-  {
-    id: 'sovereign',
-    name: 'Omni Pull',
-    code: 'T4',
-    description: '80% Epic / 20% Legendary',
-    currency: 'yen',
-    cost: 1000000,
-    cooldown: 24 * 60 * 60 * 1000,
-    weights: { Common: 0, Rare: 0, Epic: 80, Legendary: 20 }
-  }
-];
-
-const BANNER_COST = {
-  // Both summon banners charge Ken. Yen was retired from banners entirely.
-  ken: { single: 1, ten: 10 }
-};
-
-const BANNER_PITY = {
-  softLimit: 90,
-  hardLimit: 90,
-  rampStart: 60
-};
-
-const DAILY_REWARDS = [
-  { day: 1, yen: 1000, en: 0, ken: 0 },
-  { day: 2, yen: 5000, en: 0, ken: 0 },
-  { day: 3, yen: 8000, en: 0, ken: 0 },
-  { day: 4, yen: 10000, en: 0, ken: 0 },
-  { day: 5, yen: 20000, en: 0, ken: 0 },
-  { day: 6, yen: 30000, en: 0, ken: 0 },
-  { day: 7, yen: 25000, en: 0, ken: 1 }
-];
-
-const WEEKLY_REWARD = { yen: 50000, en: 0, ken: 1 };
 
 const ROLE_NAMES = { MAIN: 'Main', SUPPORTING: 'Supporting', BACKGROUND: 'Background' };
 let pools = { Common: [], Rare: [], Epic: [], Legendary: [] };
@@ -361,9 +263,10 @@ function applyDecay(roster) {
   const restDone = roster.rest_ends_at > 0 && stamp >= roster.rest_ends_at;
   if (elapsed <= 0.01 && !restDone) return roster;
 
+  const needs = config.get().needs;
   const mult = RARITY[roster.rarity]?.needMult || 1;
-  let hunger = Math.max(0, Math.min(100, roster.hunger - elapsed * (100 / 120) * mult));
-  let energy = Math.max(0, Math.min(100, roster.energy - elapsed * (100 / 42) * mult));
+  let hunger = Math.max(0, Math.min(100, roster.hunger - elapsed * (100 / needs.hungerHours) * mult));
+  let energy = Math.max(0, Math.min(100, roster.energy - elapsed * (100 / needs.energyHours) * mult));
   let trust = Math.max(0, Math.min(100, (roster.trust ?? 100) + trustDriftPerHour(hunger, energy, mult) * elapsed));
   let status = roster.status;
   let restEnds = roster.rest_ends_at || 0;
@@ -371,8 +274,8 @@ function applyDecay(roster) {
 
   if (restDone) {
     // Rest completed: energy lands now, small trust bonus, character returns to duty.
-    energy = Math.min(100, energy + 35);
-    trust = Math.min(100, trust + 8);
+    energy = Math.min(100, energy + needs.restEnergy);
+    trust = Math.min(100, trust + needs.restTrust);
     restEnds = 0;
     lastCare = stamp;
   }
@@ -505,7 +408,7 @@ function processUpkeep(userId) {
   const paid = Math.min(Math.max(0, Number(user?.yen) || 0), bill);
   if (paid > 0) spendCurrency(userId, 'yen', paid, 'upkeep', { days: dueDays, bill });
   const shortfall = bill - paid;
-  const trustLoss = shortfall > 0 ? Math.max(1, Math.round(22 * (shortfall / bill))) : 0;
+  const trustLoss = shortfall > 0 ? Math.max(1, Math.round(config.get().needs.upkeepTrustLoss * (shortfall / bill))) : 0;
   const ranAway = [];
 
   if (trustLoss > 0) {
@@ -547,38 +450,43 @@ function getDaily(userId) {
   const loginStreak = state.login_streak || 0;
   const claimedToday = state.last_login_day === today;
   const continuesStreak = state.last_login_day === yesterday;
-  const cycleSize = DAILY_REWARDS.length;
+  const cfg = config.get();
+  const dailyRewards = cfg.rewards.daily;
+  const weeklyReward = cfg.rewards.weekly;
+  const cycleSize = dailyRewards.length;
   const cycleDay = claimedToday
     ? (((loginStreak - 1) % cycleSize) + cycleSize) % cycleSize + 1
     : continuesStreak ? (loginStreak % cycleSize) + 1 : 1;
   const weeklyResetAt = Date.parse(`${week}T00:00:00.000Z`) + 7 * 24 * 60 * 60 * 1000;
+  const guessCfg = cfg.arcade.guess;
+  const triviaCfg = cfg.arcade.trivia;
   return {
     login: {
       available: !claimedToday,
       claimedToday,
       streak: loginStreak,
       cycleDay,
-      days: DAILY_REWARDS,
-      reward: DAILY_REWARDS[cycleDay - 1]
+      days: dailyRewards,
+      reward: dailyRewards[cycleDay - 1]
     },
     weekly: {
       available: state.last_weekly_week !== week,
       claimed: state.last_weekly_week === week,
       weekStart: week,
       resetAt: weeklyResetAt,
-      reward: WEEKLY_REWARD
+      reward: weeklyReward
     },
     guess: {
-      available: stamp - Number(state.last_guess_at || 0) >= 6 * 60 * 1000,
-      cooldownRemaining: Math.max(0, Number(state.last_guess_at || 0) + 6 * 60 * 1000 - stamp)
+      available: stamp - Number(state.last_guess_at || 0) >= guessCfg.cooldownSec * 1000,
+      cooldownRemaining: Math.max(0, Number(state.last_guess_at || 0) + guessCfg.cooldownSec * 1000 - stamp)
     },
     trivia: {
-      easy: Math.max(0, (state.last_trivia_easy || 0) + 3 * 60 * 1000 - stamp),
-      medium: Math.max(0, (state.last_trivia_medium || 0) + 8 * 60 * 1000 - stamp),
-      hard: Math.max(0, (state.last_trivia_hard || 0) + 15 * 60 * 1000 - stamp)
+      easy: Math.max(0, (state.last_trivia_easy || 0) + triviaCfg.easy.cooldownSec * 1000 - stamp),
+      medium: Math.max(0, (state.last_trivia_medium || 0) + triviaCfg.medium.cooldownSec * 1000 - stamp),
+      hard: Math.max(0, (state.last_trivia_hard || 0) + triviaCfg.hard.cooldownSec * 1000 - stamp)
     },
     reflex: {
-      cooldownRemaining: Math.max(0, Number(state.last_reflex_at || 0) + 4 * 60 * 1000 - stamp)
+      cooldownRemaining: Math.max(0, Number(state.last_reflex_at || 0) + cfg.arcade.reflex.cooldownSec * 1000 - stamp)
     }
   };
 }
@@ -602,16 +510,16 @@ function getBanners(userId) {
       featured,
       startsAt: row.starts_at,
       endsAt: row.ends_at,
-      cost: BANNER_COST[kind] || BANNER_COST.ken,
+      cost: config.bannerCost()[kind] || config.bannerCost().ken,
       pity: {
         pulls: pity?.pulls || 0,
         legendaryPity: pity?.legendary_pity || 0,
         hardPityProgress: pity?.hard_pity || 0,
         guaranteePending: Boolean(pity?.guaranteed_featured),
         guaranteedFeatured: Boolean(pity?.guaranteed_featured),
-        hardPity: BANNER_PITY.hardLimit,
-        softPity: BANNER_PITY.softLimit,
-        rampStart: BANNER_PITY.rampStart
+        hardPity: config.bannerPity().hardLimit,
+        softPity: config.bannerPity().softLimit,
+        rampStart: config.bannerPity().rampStart
       }
     };
   });
@@ -758,8 +666,9 @@ function getDashboard(userId) {
   const transactions = db.prepare(
     'SELECT currency, SUM(amount) AS total FROM transactions WHERE user_id = ? AND created_at >= ? GROUP BY currency'
   ).all(userId, since);
-  const inflow = transactions.reduce((sum, row) => sum + Math.max(0, row.total) * ({ yen: 1, ken: 100000, en: 0 }[row.currency] || 0), 0);
-  const outflow = transactions.reduce((sum, row) => sum + Math.max(0, -row.total) * ({ yen: 1, ken: 100000, en: 0 }[row.currency] || 0), 0);
+  const kenRate = config.get().market.kenRate;
+  const inflow = transactions.reduce((sum, row) => sum + Math.max(0, row.total) * ({ yen: 1, ken: kenRate, en: 0 }[row.currency] || 0), 0);
+  const outflow = transactions.reduce((sum, row) => sum + Math.max(0, -row.total) * ({ yen: 1, ken: kenRate, en: 0 }[row.currency] || 0), 0);
   return {
     serverTime: now(),
     roster: stats,
@@ -786,7 +695,7 @@ function getPlayers(viewerId) {
       displayName: user.display_name,
       yen: user.yen || 0,
       ken: user.ken || 0,
-      totalWorth: (user.yen || 0) + (user.ken || 0) * 100000,
+      totalWorth: (user.yen || 0) + (user.ken || 0) * config.get().market.kenRate,
       rating: stats.power,
       rosterCount: stats.count,
       rosterSlots: user.roster_slots,
@@ -833,10 +742,8 @@ function isWishlisted(userId, characterId) {
   return Boolean(db.prepare('SELECT id FROM wishlist WHERE user_id = ? AND character_id = ?').get(userId, characterId));
 }
 
-const EXCHANGE_RATE = { ken: 100000 }; // 1 Ken = 100,000 Yen
-
 function exchangePreview(target, amount) {
-  const rate = EXCHANGE_RATE[String(target).toLowerCase()];
+  const rate = String(target).toLowerCase() === 'ken' ? config.get().market.kenRate : 0;
   if (!rate) throw marketFail('The only exchange target is KEN.', 'INVALID');
   const qty = Math.trunc(Number(amount) || 0);
   if (qty <= 0) throw marketFail('Enter how much Ken you want.', 'INVALID');
@@ -870,7 +777,9 @@ function createBanner(kind = 'ken', slot = 1) {
   const base = Number(slot) === 2 ? 'Aether Summon' : 'Radiant Summon';
   const title = `${base} // ${names[0] || 'Standard'}`;
   const subtitle = 'KEN-SUMMON FEATURED PROTOCOL';
-  const description = `Featured resonance: ${names.join(' / ')}. No legendary before soft pity: the pull that fills ${BANNER_PITY.softLimit} rolls 50/50 for the featured versus a random Epic. Lose it and hard pity charges for another ${BANNER_PITY.hardLimit} pulls to a guaranteed featured. Both counters reset the moment the featured lands. Banner rotates every two weeks.`;
+  const pityCfg = config.bannerPity();
+  const bannerCfg = config.get().summon.banner;
+  const description = `Featured resonance: ${names.join(' / ')}. No legendary before soft pity: the pull that fills ${pityCfg.softLimit} rolls ${bannerCfg.featuredChance}/${100 - bannerCfg.featuredChance} for the featured versus a random Epic. Lose it and hard pity charges for another ${pityCfg.hardLimit} pulls to a guaranteed featured. Both counters reset the moment the featured lands. Banner rotates every two weeks.`;
   const stamp = now();
   const info = db.prepare(`
     INSERT INTO banners (kind, title, subtitle, description, featured_ids, starts_at, ends_at, active, slot)
@@ -925,7 +834,8 @@ function ensureBanners() {
 }
 
 function startingBidFor(rarity) {
-  return { Common: 2500, Rare: 12000, Epic: 45000, Legendary: 160000 }[rarity] || 5000;
+  const table = config.get().market.auctionStart;
+  return table[rarity] === undefined ? 5000 : table[rarity];
 }
 
 const AUCTION_SLOTS = [
@@ -993,27 +903,25 @@ function settleExpiredAuctions() {
   }
 }
 
-const MARKET = {
-  minHours: 24,
-  maxHours: 48,
-  hourOptions: [24, 30, 36, 42, 48],
-  feeBases: { Common: 500, Rare: 1200, Epic: 3000, Legendary: 8000 },
-  feePercent: 0.02,
-  hourStepFee: 150,
-  maxBatch: 10,
-  maxPrice: { yen: 5000000, en: 0, ken: 50 }
-};
-const MARKET_VALUE_RATE = { yen: 1, en: 0, ken: 100000 };
+// Market limits/fees are read live from ./config on every call.
+function marketConfig() {
+  const m = config.get().market;
+  const minHours = m.hourOptions[0];
+  const maxHours = m.hourOptions[m.hourOptions.length - 1];
+  return { ...m, minHours, maxHours, rates: { yen: 1, en: 0, ken: m.kenRate } };
+}
 
 function marketValue(yen, en, ken) {
-  return (Number(yen) || 0) * MARKET_VALUE_RATE.yen + (Number(en) || 0) * MARKET_VALUE_RATE.en + (Number(ken) || 0) * MARKET_VALUE_RATE.ken;
+  const rates = marketConfig().rates;
+  return (Number(yen) || 0) * rates.yen + (Number(en) || 0) * rates.en + (Number(ken) || 0) * rates.ken;
 }
 
 function marketFee(rarity, value, hours) {
-  const base = MARKET.feeBases[rarity] || MARKET.feeBases.Common;
-  const percent = Math.round((Number(value) || 0) * MARKET.feePercent);
-  const steps = Math.max(0, Math.round((Number(hours) - MARKET.minHours) / 6));
-  return Math.max(500, base + percent + steps * MARKET.hourStepFee);
+  const m = marketConfig();
+  const base = m.feeBases[rarity] === undefined ? m.feeBases.Common : m.feeBases[rarity];
+  const percent = Math.round((Number(value) || 0) * (m.feePercent / 100));
+  const steps = Math.max(0, Math.round((Number(hours) - m.minHours) / Math.max(1, m.hourStepHours)));
+  return Math.max(m.minFee, base + percent + steps * m.hourStepFee);
 }
 
 function marketFail(message, code = 'INVALID') {
@@ -1023,17 +931,18 @@ function marketFail(message, code = 'INVALID') {
 }
 
 function cleanMarketAmounts(raw) {
+  const m = marketConfig();
   const value = (input, max) => Math.max(0, Math.min(max, Math.trunc(Number(input) || 0)));
   return {
-    yen: value(raw?.yen, MARKET.maxPrice.yen),
-    en: value(raw?.en, MARKET.maxPrice.en),
-    ken: value(raw?.ken, MARKET.maxPrice.ken)
+    yen: value(raw?.yen, m.maxPrice.yen),
+    en: value(raw?.en, m.maxPrice.en),
+    ken: value(raw?.ken, m.maxPrice.ken)
   };
 }
 
 function cleanMarketHours(raw) {
   const hours = Math.trunc(Number(raw));
-  return MARKET.hourOptions.includes(hours) ? hours : null;
+  return marketConfig().hourOptions.includes(hours) ? hours : null;
 }
 
 function marketOfferPublic(row, viewerId = null) {
@@ -1204,15 +1113,16 @@ function getMarket(userId) {
   return {
     serverTime: stamp,
     fee: {
-      bases: MARKET.feeBases,
-      percent: MARKET.feePercent,
-      hourStepFee: MARKET.hourStepFee,
-      hourOptions: MARKET.hourOptions,
-      minHours: MARKET.minHours,
-      maxHours: MARKET.maxHours,
-      maxBatch: MARKET.maxBatch,
-      rates: MARKET_VALUE_RATE,
-      maxPrice: MARKET.maxPrice
+      bases: marketConfig().feeBases,
+      percent: marketConfig().feePercent / 100,
+      percentShown: marketConfig().feePercent,
+      hourStepFee: marketConfig().hourStepFee,
+      hourOptions: marketConfig().hourOptions,
+      minHours: marketConfig().minHours,
+      maxHours: marketConfig().maxHours,
+      maxBatch: marketConfig().maxBatch,
+      rates: marketConfig().rates,
+      maxPrice: marketConfig().maxPrice
     },
     listings,
     myListings,
@@ -1233,9 +1143,10 @@ function listMarketCharacters(userId, input) {
   settleMarket();
   const ids = [...new Set((Array.isArray(input?.ids) ? input.ids : []).map(Number).filter((id) => Number.isInteger(id) && id > 0))];
   if (!ids.length) throw marketFail('Select at least one character to list.');
-  if (ids.length > MARKET.maxBatch) throw marketFail(`You can list up to ${MARKET.maxBatch} characters at once.`);
+  const mkt = marketConfig();
+  if (ids.length > mkt.maxBatch) throw marketFail(`You can list up to ${mkt.maxBatch} characters at once.`);
   const hours = cleanMarketHours(input?.hours);
-  if (!hours) throw marketFail('Listing duration must be 24 to 48 hours.');
+  if (!hours) throw marketFail(`Listing duration must be one of ${mkt.hourOptions.map((h) => `${h}h`).join(', ')}.`);
   const ask = cleanMarketAmounts(input);
   const value = marketValue(ask.yen, ask.en, ask.ken);
   if (value <= 0) throw marketFail('Set at least one currency amount to ask for.');
@@ -1422,10 +1333,12 @@ function claimDailyLogin(userId) {
   }
   const yesterday = utcDay(now() - 24 * 60 * 60 * 1000);
   const streak = state.last_login_day === yesterday ? (state.login_streak || 0) + 1 : 1;
-  const cycle = ((streak - 1) % DAILY_REWARDS.length) + 1;
-  const reward = DAILY_REWARDS[cycle - 1];
+  const dailyRewards = config.get().rewards.daily;
+  const cycle = ((streak - 1) % dailyRewards.length) + 1;
+  const reward = dailyRewards[cycle - 1];
   db.prepare('UPDATE daily_state SET last_login_day = ?, login_streak = ? WHERE user_id = ?').run(today, streak, userId);
   if (reward.yen) addCurrency(userId, 'yen', reward.yen, 'daily_login');
+  if (reward.en) addCurrency(userId, 'en', reward.en, 'daily_login');
   if (reward.ken) addCurrency(userId, 'ken', reward.ken, 'daily_login');
   addActivity(userId, 'daily', `Daily protocol secured: day ${streak} streak.`, { cycle, reward });
   events.emit('change', { type: 'user', userId });
@@ -1440,14 +1353,16 @@ function claimWeekly(userId) {
     error.code = 'ALREADY_CLAIMED';
     throw error;
   }
+  const weeklyReward = config.get().rewards.weekly;
   tx(() => {
     db.prepare('UPDATE daily_state SET last_weekly_week = ? WHERE user_id = ?').run(week, userId);
-    addCurrency(userId, 'yen', WEEKLY_REWARD.yen, 'weekly_supply');
-    addCurrency(userId, 'ken', WEEKLY_REWARD.ken, 'weekly_supply');
-    addActivity(userId, 'weekly', 'Weekly supply secured: fixed Yen and Ken pickup.', { week, reward: WEEKLY_REWARD });
+    if (weeklyReward.yen) addCurrency(userId, 'yen', weeklyReward.yen, 'weekly_supply');
+    if (weeklyReward.en) addCurrency(userId, 'en', weeklyReward.en, 'weekly_supply');
+    if (weeklyReward.ken) addCurrency(userId, 'ken', weeklyReward.ken, 'weekly_supply');
+    addActivity(userId, 'weekly', 'Weekly supply secured.', { week, reward: weeklyReward });
   });
   events.emit('change', { type: 'user', userId });
-  return { week, reward: WEEKLY_REWARD };
+  return { week, reward: weeklyReward };
 }
 
 function startScheduler() {
@@ -1552,11 +1467,11 @@ function getHistory(userId, days = 30) {
 module.exports = {
   events,
   RARITIES,
-  RARITY,
-  TIERS,
-  BANNER_COST,
+  get RARITY() { return config.get().rarity; },
+  get TIERS() { return config.tiers(); },
+  get BANNER_COST() { return config.bannerCost(); },
   BANNER_SLOTS,
-  BANNER_PITY,
+  get BANNER_PITY() { return config.bannerPity(); },
   refreshPools,
   ensurePools,
   randomRarity,

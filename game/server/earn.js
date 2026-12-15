@@ -15,29 +15,20 @@ const {
   applyDecay
 } = require('./game');
 const { getUser } = require('./db');
+const config = require('./config');
 
-const REST_DURATION_MS = 2 * 60 * 60 * 1000;
-const MAX_ACTIVE_QUESTS = 5;
-const MAX_ACTIVE_IDLE = 5;
+// Live view of the trivia payouts/cooldowns from the central game config.
+const TRIVIA_REWARD = new Proxy({}, {
+  get(_, level) {
+    const row = config.get().arcade.trivia[level];
+    if (!row) return undefined;
+    return { yen: row.yen, exp: row.exp, cooldown: row.cooldownSec * 1000 };
+  }
+});
 
-const TRIVIA_REWARD = {
-  easy: { yen: 1200, exp: 25, cooldown: 3 * 60 * 1000 },
-  medium: { yen: 3500, exp: 60, cooldown: 8 * 60 * 1000 },
-  hard: { yen: 7000, exp: 150, cooldown: 15 * 60 * 1000 }
-};
-
-const CALLS = {
-  easy: { duration: 15 * 60 * 1000, energy: 10, reward: 300, exp: 35, chance: 82 },
-  normal: { duration: 60 * 60 * 1000, energy: 20, reward: 1400, exp: 110, chance: 72 },
-  hard: { duration: 4 * 60 * 60 * 1000, energy: 35, reward: 6000, exp: 340, chance: 60 },
-  extreme: { duration: 8 * 60 * 60 * 1000, energy: 50, reward: 15000, exp: 800, chance: 48 }
-};
-
-const IDLE = {
-  1: { duration: 60 * 60 * 1000, energy: 8, yen: 500, exp: 20, label: '1 hour shift' },
-  4: { duration: 4 * 60 * 60 * 1000, energy: 24, yen: 2100, exp: 90, label: '4 hour shift' },
-  8: { duration: 8 * 60 * 60 * 1000, energy: 40, yen: 4500, exp: 210, label: '8 hour shift' }
-};
+function restDurationMs() {
+  return config.get().needs.restMinutes * 60 * 1000;
+}
 
 function token() {
   return crypto.randomBytes(24).toString('base64url');
@@ -197,17 +188,18 @@ function answerTrivia(userId, sessionToken, selectedIndex) {
 function startGuess(userId) {
   const state = ensureDaily(userId);
   const stamp = now();
+  const guessCfg = config.get().arcade.guess;
   const last = Number(state.last_guess_at || 0);
-  if (last && stamp - last < 6 * 60 * 1000) {
-    const error = new Error(`Signal recharging: ${Math.ceil((6 * 60 * 1000 - (stamp - last)) / 1000)}s remaining.`);
+  if (last && stamp - last < guessCfg.cooldownSec * 1000) {
+    const error = new Error(`Signal recharging: ${Math.ceil((guessCfg.cooldownSec * 1000 - (stamp - last)) / 1000)}s remaining.`);
     error.code = 'COOLDOWN';
     throw error;
   }
   const character = db.prepare(`
     SELECT * FROM characters
-    WHERE image_large IS NOT NULL AND favourites > 20
+    WHERE image_large IS NOT NULL AND favourites > ?
     ORDER BY RANDOM() LIMIT 1
-  `).get();
+  `).get(guessCfg.minFavourites);
   if (!character) throw new Error('No character available.');
   const options = [character.name_full];
   const rows = db.prepare(`
@@ -223,13 +215,13 @@ function startGuess(userId) {
   db.prepare(`
     INSERT INTO guess_sessions (token, user_id, character_id, options, created_at, expires_at)
     VALUES (?, ?, ?, ?, ?, ?)
-  `).run(sessionToken, userId, character.id, JSON.stringify(shuffled), now(), now() + 10 * 60 * 1000);
+  `).run(sessionToken, userId, character.id, JSON.stringify(shuffled), now(), now() + guessCfg.sessionMin * 60 * 1000);
   db.prepare('UPDATE daily_state SET last_guess_day = ?, last_guess_at = ? WHERE user_id = ?').run(utcDay(), stamp, userId);
   return {
     token: sessionToken,
     image: character.image_large || character.image_medium,
     options: shuffled,
-    reward: { yen: 3000, exp: 45 }
+    reward: { yen: guessCfg.yen, exp: guessCfg.exp }
   };
 }
 
@@ -245,25 +237,27 @@ function answerGuess(userId, sessionToken, selectedIndex) {
   const options = JSON.parse(session.options || '[]');
   const correctIndex = options.indexOf(character?.name_full);
   const correct = Number(selectedIndex) === correctIndex;
+  const guessCfg = config.get().arcade.guess;
   if (correct) {
-    addCurrency(userId, 'yen', 3000, 'guess_reward');
-    grantUserExp(userId, 45);
+    addCurrency(userId, 'yen', guessCfg.yen, 'guess_reward');
+    grantUserExp(userId, guessCfg.exp);
     addActivity(userId, 'guess', `Target Decryption complete: ${character.name_full}`, { characterId: character.id });
-    notify(userId, 'Target Decryption successful: +3,000 Yen.', 'success');
+    notify(userId, `Target Decryption successful: +${guessCfg.yen.toLocaleString()} Yen.`, 'success');
   }
   return {
     correct,
     correctIndex,
     correctAnswer: character?.name_full || '',
     character: character ? { id: character.id, name: character.name_full, image: character.image_large } : null,
-    reward: correct ? { yen: 3000, exp: 45 } : null
+    reward: correct ? { yen: guessCfg.yen, exp: guessCfg.exp } : null
   };
 }
 
 function gamble(userId, type, bet, choice) {
+  const gambleCfg = config.get().arcade.gamble;
   const amount = Math.floor(Number(bet));
-  if (!Number.isFinite(amount) || amount < 100 || amount > 1000000) {
-    const error = new Error('Bet must be between 100 and 1,000,000 Yen.');
+  if (!Number.isFinite(amount) || amount < gambleCfg.minBet || amount > gambleCfg.maxBet) {
+    const error = new Error(`Bet must be between ${gambleCfg.minBet.toLocaleString()} and ${gambleCfg.maxBet.toLocaleString()} Yen.`);
     error.code = 'INVALID';
     throw error;
   }
@@ -274,7 +268,7 @@ function gamble(userId, type, bet, choice) {
       if (pick < 1 || pick > 6) throw new Error('Pick a dice value from 1 to 6.');
       const roll = Math.floor(Math.random() * 6) + 1;
       const won = roll === pick;
-      const payout = won ? amount * 5 : 0;
+      const payout = won ? Math.floor(amount * gambleCfg.diceMultiplier) : 0;
       if (payout) addCurrency(userId, 'yen', payout, 'gamble_win');
       addActivity(userId, 'gamble', `Dice ${roll}: ${won ? `won ${payout}` : `lost ${amount}`} Yen`, { type, roll });
       return { type, roll, won, payout, balanceDelta: payout - amount };
@@ -284,7 +278,7 @@ function gamble(userId, type, bet, choice) {
       if (!['heads', 'tails'].includes(pick)) throw new Error('Pick heads or tails.');
       const flip = Math.random() < 0.5 ? 'heads' : 'tails';
       const won = flip === pick;
-      const payout = won ? Math.floor(amount * 1.9) : 0;
+      const payout = won ? Math.floor(amount * gambleCfg.coinMultiplier) : 0;
       if (payout) addCurrency(userId, 'yen', payout, 'gamble_win');
       addActivity(userId, 'gamble', `Coin ${flip}: ${won ? `won ${payout}` : `lost ${amount}`} Yen`, { type, flip });
       return { type, flip, won, payout, balanceDelta: payout - amount };
@@ -296,9 +290,10 @@ function gamble(userId, type, bet, choice) {
 function startReflex(userId) {
   const state = ensureDaily(userId);
   const stamp = now();
+  const reflexCfg = config.get().arcade.reflex;
   const last = Number(state.last_reflex_at || 0);
-  if (last && stamp - last < 4 * 60 * 1000) {
-    const error = new Error(`Reflex grid recharging: ${Math.ceil((4 * 60 * 1000 - (stamp - last)) / 1000)}s remaining.`);
+  if (last && stamp - last < reflexCfg.cooldownSec * 1000) {
+    const error = new Error(`Reflex grid recharging: ${Math.ceil((reflexCfg.cooldownSec * 1000 - (stamp - last)) / 1000)}s remaining.`);
     error.code = 'COOLDOWN';
     throw error;
   }
@@ -306,13 +301,13 @@ function startReflex(userId) {
   const sessionToken = token();
   db.prepare(`
     INSERT INTO reflex_sessions (token, user_id, started_at, expires_at, target_count)
-    VALUES (?, ?, ?, ?, 8)
-  `).run(sessionToken, userId, stamp, stamp + 45 * 1000);
+    VALUES (?, ?, ?, ?, ?)
+  `).run(sessionToken, userId, stamp, stamp + reflexCfg.durationSec * 1000, reflexCfg.targets);
   return {
     token: sessionToken,
-    targets: 8,
-    duration: 45,
-    reward: { yen: 2500, exp: 40 }
+    targets: reflexCfg.targets,
+    duration: reflexCfg.durationSec,
+    reward: { yen: Math.min(reflexCfg.maxYen, reflexCfg.baseYen + reflexCfg.targets * reflexCfg.perHitYen), exp: reflexCfg.exp }
   };
 }
 
@@ -323,19 +318,22 @@ function completeReflex(userId, sessionToken, hits) {
     error.code = 'EXPIRED';
     throw error;
   }
-  const count = Math.max(0, Math.min(30, Math.floor(Number(hits) || 0)));
+  const reflexCfg = config.get().arcade.reflex;
+  const count = Math.max(0, Math.min(Math.max(30, reflexCfg.targets), Math.floor(Number(hits) || 0)));
   if (count < 1) throw new Error('No targets acquired.');
   db.prepare('UPDATE reflex_sessions SET used = 1 WHERE token = ?').run(sessionToken);
-  const yen = Math.min(2500, 500 + count * 250);
+  const yen = Math.min(reflexCfg.maxYen, reflexCfg.baseYen + count * reflexCfg.perHitYen);
   addCurrency(userId, 'yen', yen, 'reflex_reward');
-  grantUserExp(userId, 40);
+  grantUserExp(userId, reflexCfg.exp);
   addActivity(userId, 'reflex', `Reflex grid cleared: ${count} targets (+${yen} Yen)`, { hits: count });
-  return { hits: count, reward: { yen, exp: 40 } };
+  return { hits: count, reward: { yen, exp: reflexCfg.exp } };
 }
 
 function startQuest(userId, rosterId, difficulty) {
-  const call = CALLS[String(difficulty || '').toLowerCase()];
+  const call = config.calls()[String(difficulty || '').toLowerCase()];
   if (!call) throw new Error('Unknown quest difficulty.');
+  const workCfg = config.get().work;
+  const maxActive = workCfg.caps.quests;
   let roster = db.prepare('SELECT * FROM roster WHERE id = ? AND user_id = ?').get(rosterId, userId);
   if (!roster) throw new Error('Active roster character required.');
   roster = applyDecay(roster);
@@ -343,10 +341,13 @@ function startQuest(userId, rosterId, difficulty) {
   if ((roster.rest_ends_at || 0) > now()) throw new Error('Character is resting and cannot be deployed yet.');
   if (roster.energy < call.energy) throw new Error('Character is too exhausted for this quest.');
   const activeCount = db.prepare("SELECT COUNT(*) AS count FROM quests WHERE user_id = ? AND status = 'active'").get(userId).count;
-  if (activeCount >= MAX_ACTIVE_QUESTS) throw new Error(`Quest limit reached (${MAX_ACTIVE_QUESTS} active).`);
+  if (activeCount >= maxActive) throw new Error(`Quest limit reached (${maxActive} active).`);
   const active = db.prepare("SELECT id FROM quests WHERE roster_id = ? AND status = 'active'").get(rosterId);
   if (active) throw new Error('That character is already deployed.');
-  const chance = Math.max(20, Math.min(96, call.chance + (RARITY[roster.rarity]?.tier || 1) * 3));
+  const chance = Math.max(
+    workCfg.minChance,
+    Math.min(workCfg.maxChance, call.chance + (RARITY[roster.rarity]?.tier || 1) * workCfg.rarityChanceBonus)
+  );
   return tx(() => {
     const stamp = now();
     const info = db.prepare(`
@@ -382,8 +383,9 @@ function claimQuest(userId, questId) {
   if (quest.ends_at > now()) throw new Error('Quest is still running.');
   return tx(() => {
     const success = Math.random() * 100 < quest.success_chance;
-    const yen = success ? quest.reward_yen : Math.floor(quest.reward_yen * 0.12);
-    const exp = success ? quest.reward_exp : Math.floor(quest.reward_exp * 0.12);
+    const consolation = config.get().work.consolationPct / 100;
+    const yen = success ? quest.reward_yen : Math.floor(quest.reward_yen * consolation);
+    const exp = success ? quest.reward_exp : Math.floor(quest.reward_exp * consolation);
     addCurrency(userId, 'yen', yen, success ? 'quest_reward' : 'quest_consolation');
     grantUserExp(userId, exp);
     addRosterExp(quest.roster_id, exp);
@@ -396,8 +398,9 @@ function claimQuest(userId, questId) {
 }
 
 function startIdle(userId, rosterId, hours) {
-  const shift = IDLE[Number(hours)];
-  if (!shift) throw new Error('Choose a 1, 4, or 8 hour shift.');
+  const shift = config.idle()[Number(hours)];
+  if (!shift) throw new Error('Choose one of the available shift lengths.');
+  const maxActive = config.get().work.caps.idle;
   let roster = db.prepare('SELECT * FROM roster WHERE id = ? AND user_id = ?').get(rosterId, userId);
   if (!roster) throw new Error('Active roster character required.');
   roster = applyDecay(roster);
@@ -405,7 +408,7 @@ function startIdle(userId, rosterId, hours) {
   if ((roster.rest_ends_at || 0) > now()) throw new Error('Character is resting and cannot be deployed yet.');
   if (roster.energy < shift.energy) throw new Error('Character is too exhausted for this shift.');
   const activeCount = db.prepare("SELECT COUNT(*) AS count FROM idle_work WHERE user_id = ? AND status = 'active'").get(userId).count;
-  if (activeCount >= MAX_ACTIVE_IDLE) throw new Error(`Idle limit reached (${MAX_ACTIVE_IDLE} active).`);
+  if (activeCount >= maxActive) throw new Error(`Idle limit reached (${maxActive} active).`);
   const active = db.prepare("SELECT id FROM idle_work WHERE roster_id = ? AND status = 'active'").get(rosterId);
   if (active) throw new Error('That character is already working.');
   return tx(() => {
@@ -454,14 +457,15 @@ function feedRoster(userId, rosterId) {
   const roster = db.prepare("SELECT * FROM roster WHERE id = ? AND user_id = ? AND status = 'active'").get(rosterId, userId);
   if (!roster) throw new Error('Character not found.');
   if (roster.hunger >= 99.5) throw new Error('Character is already fully fed.');
+  const needs = config.get().needs;
   const cost = RARITY[roster.rarity]?.feed || 100;
   return tx(() => {
     spendCurrency(userId, 'yen', cost, 'roster_feed', { rosterId });
     const stamp = now();
     db.prepare(`
-      UPDATE roster SET hunger = MIN(100, hunger + 50), trust = MIN(100, trust + 10), needs_updated_at = ?, last_care_at = ?
+      UPDATE roster SET hunger = MIN(100, hunger + ?), trust = MIN(100, trust + ?), needs_updated_at = ?, last_care_at = ?
       WHERE id = ?
-    `).run(stamp, stamp, rosterId);
+    `).run(needs.feedRestore, needs.feedTrust, stamp, stamp, rosterId);
     addActivity(userId, 'care', `Fed ${getCharacter(roster.character_id)?.name_full || 'character'}.`, { rosterId });
     return { cost, costType: 'yen' };
   });
@@ -474,8 +478,9 @@ function feedAll(userId) {
   return tx(() => {
     spendCurrency(userId, 'yen', cost, 'roster_feed_all', { count: rows.length });
     const stamp = now();
-    const update = db.prepare('UPDATE roster SET hunger = 100, trust = MIN(100, trust + 10), needs_updated_at = ?, last_care_at = ? WHERE id = ?');
-    for (const row of rows) update.run(stamp, stamp, row.id);
+    const feedTrust = config.get().needs.feedTrust;
+    const update = db.prepare('UPDATE roster SET hunger = 100, trust = MIN(100, trust + ?), needs_updated_at = ?, last_care_at = ? WHERE id = ?');
+    for (const row of rows) update.run(feedTrust, stamp, stamp, row.id);
     addActivity(userId, 'care', `Auto-fed ${rows.length} characters.`, { count: rows.length });
     return { count: rows.length, cost };
   });
@@ -489,11 +494,12 @@ function restRoster(userId, rosterId) {
     const left = Math.ceil(((roster.rest_ends_at - stamp) / 60000));
     throw new Error(`Character is already resting (${left}m left).`);
   }
-  const restEndsAt = stamp + REST_DURATION_MS;
+  const restMs = restDurationMs();
+  const restEndsAt = stamp + restMs;
   db.prepare('UPDATE roster SET last_rest_at = ?, rest_ends_at = ?, last_care_at = ? WHERE id = ?')
     .run(stamp, restEndsAt, stamp, rosterId);
   addActivity(userId, 'care', `Rested ${getCharacter(roster.character_id)?.name_full || 'character'}.`, { rosterId });
-  return { resting: true, restEndsAt, restDurationMs: REST_DURATION_MS };
+  return { resting: true, restEndsAt, restDurationMs: restMs };
 }
 
 function restAll(userId) {
@@ -501,14 +507,15 @@ function restAll(userId) {
   const stamp = now();
   let count = 0;
   const update = db.prepare('UPDATE roster SET last_rest_at = ?, rest_ends_at = ?, last_care_at = ? WHERE id = ?');
-  const restEndsAt = stamp + REST_DURATION_MS;
+  const restMs = restDurationMs();
+  const restEndsAt = stamp + restMs;
   for (const row of rows) {
     if ((row.rest_ends_at || 0) > stamp) continue;
     update.run(stamp, restEndsAt, stamp, row.id);
     count += 1;
   }
   if (count) addActivity(userId, 'care', `Started rest for ${count} characters.`, { count });
-  return { count, restEndsAt, restDurationMs: REST_DURATION_MS };
+  return { count, restEndsAt, restDurationMs: restMs };
 }
 
 module.exports = {
@@ -527,6 +534,6 @@ module.exports = {
   feedAll,
   restRoster,
   restAll,
-  CALLS,
-  IDLE
+  get CALLS() { return config.calls(); },
+  get IDLE() { return config.idle(); }
 };

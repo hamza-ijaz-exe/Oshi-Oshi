@@ -367,3 +367,46 @@ table.mod-table tr.is-removing:hover td { background: rgba(255, 185, 95, .08); }
 .shell-ctl:hover { color: var(--text); background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.18); transform: translateY(-1px); }
 .shell-ctl.shell-quit:hover { color: #ff8f8f; border-color: rgba(255,107,107,.45); background: rgba(255,107,107,.09); }
 .shell-ctl .icon { width: 15px; height: 15px; }
+
+/* ===== Game Settings ===== */
+.gs-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.gs-tab {
+  padding: 9px 16px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--panel-2); color: var(--muted); font-family: var(--mono);
+  font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase;
+  transition: border-color .18s ease, color .18s ease, background .18s ease, box-shadow .18s ease;
+}
+.gs-tab:hover { color: var(--text); border-color: var(--line-strong); }
+.gs-tab.active {
+  color: var(--cyan); border-color: rgba(76, 215, 246, .45); background: var(--cyan-soft);
+  box-shadow: 0 10px 26px -18px rgba(76, 215, 246, .8);
+}
+.gs-body { gap: 16px; }
+.gs-group {
+  display: grid; gap: 12px; padding: 14px 16px; border: 1px solid var(--line);
+  border-radius: 14px; background: rgba(255, 255, 255, .018);
+}
+.gs-group-head h3 { margin: 0; font-size: 13px; letter-spacing: .04em; }
+.gs-group-head p { margin: 4px 0 0; line-height: 1.5; }
+.gs-grid { display: grid; gap: 10px 12px; align-items: end; }
+.gs-grid-1 { grid-template-columns: 1fr; }
+.gs-grid-3 { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.gs-grid-4 { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.gs-grid-5 { grid-template-columns: repeat(auto-fit, minmax(126px, 1fr)); }
+.gs-row {
+  display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; align-items: center;
+  padding: 10px 12px; border: 1px solid rgba(255, 255, 255, .055); border-radius: 12px;
+  background: rgba(8, 10, 14, .32);
+}
+.gs-row-title {
+  font-weight: 700; font-size: 11px; letter-spacing: .07em; text-transform: uppercase;
+  color: var(--muted); overflow-wrap: anywhere;
+}
+.gs-row-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px 10px; }
+.gs-field { gap: 4px; }
+.gs-field > span { font-size: 9px; }
+.gs-field .input, .gs-field input, .gs-field select { min-height: 34px; padding: 6px 9px; font-size: 12px; }
+.gs-hint { font-size: 10px; color: var(--muted-2); font-style: normal; line-height: 1.4; }
+@media (max-width: 720px) {
+  .gs-row { grid-template-columns: 1fr; }
+}
