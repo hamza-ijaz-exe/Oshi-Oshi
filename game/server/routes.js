@@ -108,7 +108,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v95';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v96';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,

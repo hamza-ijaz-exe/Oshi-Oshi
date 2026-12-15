@@ -780,10 +780,6 @@ async function runMediaRemoval(task, deleteOrphans) {
   `);
   const setPrimary = db.prepare('UPDATE characters SET primary_anime_id = ?, primary_role = ? WHERE id = ?');
   const clearPrimary = db.prepare('UPDATE characters SET primary_anime_id = NULL, primary_role = NULL WHERE id = ?');
-  const findRoster = db.prepare('SELECT 1 FROM roster WHERE character_id = ? LIMIT 1');
-  const findList = db.prepare('SELECT 1 FROM market_listings WHERE character_id = ? LIMIT 1');
-  const findAuction = db.prepare('SELECT 1 FROM auctions WHERE character_id = ? LIMIT 1');
-  const delWish = db.prepare('DELETE FROM wishlist WHERE character_id = ?');
   const delChar = db.prepare('DELETE FROM characters WHERE id = ?');
   // character_fts is contentless (content=''), so rows are removed by replaying
   // the original values and re-added with the new anime title.
@@ -824,11 +820,10 @@ async function runMediaRemoval(task, deleteOrphans) {
           ftsDelete.run(charId, name, native, row.old_title || '');
         } catch (_) { ftsDirty = true; }
 
-        const inUse =
-          findRoster.get(charId) || findList.get(charId) || findAuction.get(charId);
+        const inUse = characterActiveUse(charId);
 
         if (deleteOrphans && !inUse) {
-          delWish.run(charId);
+          purgeCharacterReferences(charId);
           delChar.run(charId);
           task.removedChars += 1;
         } else {
@@ -944,20 +939,88 @@ function updateCharacter(characterId, patch = {}) {
   return { character: game.characterPublic(game.getCharacter(id)) };
 }
 
+// Characters are referenced by roster/market/auction/raffle/drop/history
+// tables. Deleting one without clearing those rows raised
+// "FOREIGN KEY constraint failed". Live gameplay references still block the
+// delete; finished history and JSON id lists are cleaned up with it.
+function jsonHasId(raw, id) {
+  try {
+    const ids = JSON.parse(raw || '[]');
+    return Array.isArray(ids) && ids.some((value) => Number(value) === id);
+  } catch (_) {
+    return false;
+  }
+}
+
+function stripJsonId(raw, id) {
+  try {
+    const ids = JSON.parse(raw || '[]');
+    if (!Array.isArray(ids)) return null;
+    const next = ids.filter((value) => Number(value) !== id);
+    return next.length === ids.length ? null : JSON.stringify(next);
+  } catch (_) {
+    return null;
+  }
+}
+
+function characterActiveUse(id) {
+  if (db.prepare('SELECT 1 FROM roster WHERE character_id = ? LIMIT 1').get(id)) {
+    return 'A player owns this character right now. Remove those copies first.';
+  }
+  if (db.prepare("SELECT 1 FROM market_listings WHERE character_id = ? AND status = 'open' LIMIT 1").get(id)) {
+    return 'This character is listed on the market right now. Cancel the listing first.';
+  }
+  if (db.prepare("SELECT 1 FROM auctions WHERE character_id = ? AND status = 'active' LIMIT 1").get(id)) {
+    return 'This character is in a live auction right now.';
+  }
+  if (db.prepare("SELECT 1 FROM raffles WHERE prize_character_id = ? AND status = 'active' LIMIT 1").get(id)) {
+    return 'This character is the prize of a live raffle.';
+  }
+  if (db.prepare("SELECT 1 FROM character_drops WHERE character_id = ? AND status = 'active' LIMIT 1").get(id)) {
+    return 'This character is a live drop right now. Wait for it to expire, then delete it.';
+  }
+  for (const row of db.prepare('SELECT id, featured_ids FROM banners WHERE active = 1').all()) {
+    if (jsonHasId(row.featured_ids, id)) {
+      return 'This character is featured in an active summon banner. Rotate the banner first.';
+    }
+  }
+  return '';
+}
+
+function purgeCharacterReferences(id) {
+  db.prepare('DELETE FROM appearances WHERE character_id = ?').run(id);
+  db.prepare('DELETE FROM wishlist WHERE character_id = ?').run(id);
+  db.prepare('DELETE FROM guess_sessions WHERE character_id = ?').run(id);
+  db.prepare('DELETE FROM character_drops WHERE character_id = ?').run(id);
+  db.prepare('DELETE FROM summon_log WHERE character_id = ?').run(id);
+  db.prepare('DELETE FROM auctions WHERE character_id = ?').run(id); // bids cascade
+  db.prepare('DELETE FROM raffles WHERE prize_character_id = ?').run(id); // entries cascade
+  db.prepare('DELETE FROM market_listings WHERE character_id = ?').run(id); // offers cascade
+  db.prepare('UPDATE guess_lobby_rounds SET character_id = NULL WHERE character_id = ?').run(id);
+
+  const updateCollection = db.prepare('UPDATE collections SET character_ids = ? WHERE id = ?');
+  for (const row of db.prepare('SELECT id, character_ids FROM collections').all()) {
+    const next = stripJsonId(row.character_ids, id);
+    if (next !== null) updateCollection.run(next, row.id);
+  }
+  const updateQueued = db.prepare('UPDATE banner_queue SET featured_ids = ? WHERE id = ?');
+  const dropQueued = db.prepare('DELETE FROM banner_queue WHERE id = ?');
+  for (const row of db.prepare('SELECT id, featured_ids FROM banner_queue').all()) {
+    const next = stripJsonId(row.featured_ids, id);
+    if (next === null) continue;
+    if (next === '[]') dropQueued.run(row.id);
+    else updateQueued.run(next, row.id);
+  }
+}
+
 function deleteCharacter(characterId) {
   const id = Number(characterId);
   const existing = db.prepare('SELECT * FROM characters WHERE id = ?').get(id);
   if (!existing) throw codedError('Character not found.', 'NOT_FOUND');
-  const inUse =
-    db.prepare('SELECT 1 FROM roster WHERE character_id = ? LIMIT 1').get(id) ||
-    db.prepare('SELECT 1 FROM market_listings WHERE character_id = ? LIMIT 1').get(id) ||
-    db.prepare('SELECT 1 FROM auctions WHERE character_id = ? LIMIT 1').get(id);
-  if (inUse) {
-    throw codedError('Players own or list this character right now. Remove those copies first.', 'INVALID');
-  }
+  const inUse = characterActiveUse(id);
+  if (inUse) throw codedError(inUse, 'INVALID');
   tx(() => {
-    db.prepare('DELETE FROM appearances WHERE character_id = ?').run(id);
-    db.prepare('DELETE FROM wishlist WHERE character_id = ?').run(id);
+    purgeCharacterReferences(id);
     db.prepare('DELETE FROM characters WHERE id = ?').run(id);
   });
   anilist.rebuildFts();
