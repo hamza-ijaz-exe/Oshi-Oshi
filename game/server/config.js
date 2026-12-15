@@ -61,7 +61,6 @@ function defaults() {
         tenCost: 10,
         softLimit: 90,
         hardLimit: 90,
-        rampStart: 60,
         featuredChance: 50,
         rates: { Common: 50, Rare: 35, Epic: 15, Legendary: 0 },
         tenPullGuarantee: true
@@ -213,7 +212,6 @@ function normalize(raw) {
     tenCost: int(b.tenCost, bd.tenCost, 0, 1e6),
     softLimit: int(b.softLimit, bd.softLimit, 1, 100000),
     hardLimit: int(b.hardLimit, bd.hardLimit, 1, 100000),
-    rampStart: int(b.rampStart, bd.rampStart, 0, 100000),
     featuredChance: num(b.featuredChance, bd.featuredChance, 0, 100),
     rates: weights(b.rates, bd.rates),
     tenPullGuarantee: bool(b.tenPullGuarantee, bd.tenPullGuarantee)
@@ -477,7 +475,7 @@ function bannerCost() {
 
 function bannerPity() {
   const b = get().summon.banner;
-  return { softLimit: b.softLimit, hardLimit: b.hardLimit, rampStart: b.rampStart };
+  return { softLimit: b.softLimit, hardLimit: b.hardLimit };
 }
 
 function calls() {

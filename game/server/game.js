@@ -518,8 +518,7 @@ function getBanners(userId) {
         guaranteePending: Boolean(pity?.guaranteed_featured),
         guaranteedFeatured: Boolean(pity?.guaranteed_featured),
         hardPity: config.bannerPity().hardLimit,
-        softPity: config.bannerPity().softLimit,
-        rampStart: config.bannerPity().rampStart
+        softPity: config.bannerPity().softLimit
       }
     };
   });

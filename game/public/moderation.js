@@ -1679,7 +1679,6 @@ function gsCategories(s) {
       gsField('summon.banner.tenCost', 'Ten pull (Ken)', s.summon.banner.tenCost, { type: 'num' }),
       gsField('summon.banner.softLimit', 'Soft pity pulls', s.summon.banner.softLimit, { type: 'int' }),
       gsField('summon.banner.hardLimit', 'Hard pity pulls', s.summon.banner.hardLimit, { type: 'int' }),
-      gsField('summon.banner.rampStart', 'Pity start', s.summon.banner.rampStart, { type: 'int' }),
       gsField('summon.banner.featuredChance', 'Featured win %', s.summon.banner.featuredChance, { type: 'num' }),
       gsField('summon.banner.tenPullGuarantee', '10-pull Epic+ guarantee', s.summon.banner.tenPullGuarantee, { type: 'bool' }),
       ...rarities.map((rarity) => gsField(`summon.banner.rates.${rarity}`, `${rarity} %`, s.summon.banner.rates[rarity], { type: 'num' }))
