@@ -3133,11 +3133,12 @@ function galleryCard(row, options = {}) {
   const character = row.character || {};
   const dataId = selecting ? row.id : (character.id ?? row.id);
   const action = selecting ? 'roster-select' : 'gallery-open';
+  const wished = Boolean(row.wishlisted || character.wishlisted);
   return `<div class="char-card gallery-card${selecting ? ' picking' : ''}${selected ? ' picked' : ''}" role="button" tabindex="0" data-action="${action}" data-id="${attr(dataId)}" aria-label="${attr(character.name || 'Character')}" style="--i:${index}">
     <div class="char-art">
       <img src="${attr(safeImage(character.image))}" alt="${attr(character.name || 'Character')}" loading="lazy">
       <div class="char-top"><span class="rarity-tag ${rarityClass(row.rarity)}">${esc(row.rarity)}</span><span class="level-tag">LV.${esc(row.level)}</span></div>
-      ${selecting ? `<span class="pick-mark${selected ? ' on' : ''}" aria-hidden="true">${selected ? icon('check') : ''}</span>` : ''}
+      ${selecting ? `<span class="pick-mark${selected ? ' on' : ''}" aria-hidden="true">${selected ? icon('check') : ''}</span>` : `<button type="button" class="char-fav${wished ? ' on' : ''}" data-action="wishlist-toggle" data-id="${attr(character.id ?? row.id)}" aria-label="${wished ? 'Remove from wishlist' : 'Add to wishlist'}" aria-pressed="${wished ? 'true' : 'false'}">${icon('heart')}</button>`}
       <div class="char-bottom">
         <strong>${esc(character.name || 'Unknown')}</strong>
         <span>${esc(character.animeTitle || 'Unregistered archive')}</span>
@@ -5694,7 +5695,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=99';
+      window.location.href = '/moderation.html?v=100';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);
@@ -5766,9 +5767,31 @@ async function handleAction(button) {
       if (state.bootstrap) state.bootstrap.wishlistCount = result.wishlisted
         ? (state.bootstrap.wishlistCount || 0) + 1
         : Math.max(0, (state.bootstrap.wishlistCount || 0) - 1);
-      if (button.dataset.refreshCharacter) return openCharacter(Number(id));
+      // Keep every heart on screen in sync (roster, collections, search) without
+      // rebuilding the grid, so the scroll position never jumps.
+      const syncHeart = (el) => {
+        if (!el || el.dataset?.refreshCharacter) return;
+        el.classList?.toggle?.('on', result.wishlisted);
+        el.setAttribute?.('aria-pressed', result.wishlisted ? 'true' : 'false');
+        el.setAttribute?.('aria-label', result.wishlisted ? 'Remove from wishlist' : 'Add to wishlist');
+        if (button === el) button.classList?.toggle?.('on', result.wishlisted);
+      };
+      syncHeart(button);
+      document.querySelectorAll?.(`[data-action="wishlist-toggle"][data-id="${Number(id)}"]`)?.forEach?.(syncHeart);
+      const markRow = (row) => {
+        if (!row) return;
+        const charId = Number(row.character?.id ?? row.id);
+        if (charId !== Number(id)) return;
+        row.wishlisted = result.wishlisted;
+        if (row.character) row.character.wishlisted = result.wishlisted;
+      };
+      (state.roster.data?.roster || []).forEach(markRow);
+      (Array.isArray(state.search.result?.characters) ? state.search.result.characters : []).forEach((char) => {
+        if (Number(char.id) === Number(id)) char.wishlisted = result.wishlisted;
+      });
       if (state.view === 'wishlist') return setView('wishlist', { navKey: 'search' });
       if (state.view === 'search') return refreshCurrent();
+      if (button.dataset.refreshCharacter) return openCharacter(Number(id));
       return;
     }
     if (action === 'wishlist-remove') {

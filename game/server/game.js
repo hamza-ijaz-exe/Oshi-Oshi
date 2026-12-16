@@ -303,10 +303,14 @@ function rosterPublic(row) {
   const stats = rosterCombatStats(row, character);
   const meta = RARITY[row.rarity] || RARITY.Common;
   const restEndsAt = row.rest_ends_at || 0;
+  const wishlisted = isWishlisted(row.user_id, row.character_id);
+  const characterView = characterPublic(character);
+  if (characterView) characterView.wishlisted = wishlisted;
   const trustDrift = Math.round(trustDriftPerHour(row.hunger, row.energy, meta.needMult || 1) * 10) / 10;
   return {
     id: row.id,
-    character: characterPublic(character),
+    character: characterView,
+    wishlisted,
     rarity: row.rarity,
     rarityColor: meta.color,
     level: row.level,
