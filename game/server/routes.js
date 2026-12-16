@@ -108,7 +108,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v100';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v101';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -1131,6 +1131,7 @@ router.get('/earn', (req, res) => {
     quests: game.getActiveQuests(req.user.id),
     idleWork: game.getIdleWork(req.user.id),
     caps: config.caps(),
+    idleRarityBonus: config.get().work.idleRarityBonus,
     serverTime: now()
   });
 });

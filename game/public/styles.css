@@ -1630,9 +1630,6 @@ select.input option { background: #171b24; }
 .gallery-card:hover .char-art img { transform: scale(1.07); filter: saturate(1.25) brightness(1.08); }
 .gallery-card:hover { transform: translateY(-5px); border-color: rgba(76,215,246,.55); box-shadow: 0 18px 44px -18px rgba(76,215,246,.55); }
 .gallery-card .level-tag { position: absolute; z-index: 2; right: 8px; bottom: 8px; padding: 3px 7px; border: 1px solid rgba(76,215,246,.4); border-radius: 6px; background: rgba(6,10,16,.78); color: var(--cyan); font-family: var(--mono); font-size: 9px; font-weight: 700; backdrop-filter: blur(6px); }
-.gallery-card .char-fav { z-index: 3; }
-.gallery-card .char-top { right: 38px; }
-.gallery-card .char-fav:hover { transform: scale(1.08); color: var(--red); border-color: rgba(255,100,114,.45); background: rgba(255,100,114,.14); }
 .gallery-card .char-meta { display: flex; gap: 10px; margin-top: 6px; color: var(--muted); font-family: var(--mono); font-size: 8.5px; }
 .gallery-card .char-meta span { display: inline-flex; align-items: center; gap: 3px; }
 .gallery-card .char-meta svg { width: 10px; height: 10px; }
@@ -2190,6 +2187,8 @@ select.input option { background: #171b24; }
 .work-cell strong.gold { color: var(--gold); }
 .work-cell strong.cyan { color: var(--cyan); }
 .work-cell strong.green { color: var(--green); }
+.work-bonus { display: block; margin-top: 5px; font-family: var(--mono); font-size: 9.5px; font-style: normal; font-weight: 700; letter-spacing: .1em; color: var(--gold); }
+.work-bonus[hidden] { display: none; }
 .work-pop { animation: workPop .45s cubic-bezier(.2, .9, .3, 1.4); }
 @keyframes workPop { 0% { transform: scale(.72); opacity: .3; } 100% { transform: scale(1); opacity: 1; } }
 

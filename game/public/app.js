@@ -3133,12 +3133,11 @@ function galleryCard(row, options = {}) {
   const character = row.character || {};
   const dataId = selecting ? row.id : (character.id ?? row.id);
   const action = selecting ? 'roster-select' : 'gallery-open';
-  const wished = Boolean(row.wishlisted || character.wishlisted);
   return `<div class="char-card gallery-card${selecting ? ' picking' : ''}${selected ? ' picked' : ''}" role="button" tabindex="0" data-action="${action}" data-id="${attr(dataId)}" aria-label="${attr(character.name || 'Character')}" style="--i:${index}">
     <div class="char-art">
       <img src="${attr(safeImage(character.image))}" alt="${attr(character.name || 'Character')}" loading="lazy">
       <div class="char-top"><span class="rarity-tag ${rarityClass(row.rarity)}">${esc(row.rarity)}</span><span class="level-tag">LV.${esc(row.level)}</span></div>
-      ${selecting ? `<span class="pick-mark${selected ? ' on' : ''}" aria-hidden="true">${selected ? icon('check') : ''}</span>` : `<button type="button" class="char-fav${wished ? ' on' : ''}" data-action="wishlist-toggle" data-id="${attr(character.id ?? row.id)}" aria-label="${wished ? 'Remove from wishlist' : 'Add to wishlist'}" aria-pressed="${wished ? 'true' : 'false'}">${icon('heart')}</button>`}
+      ${selecting ? `<span class="pick-mark${selected ? ' on' : ''}" aria-hidden="true">${selected ? icon('check') : ''}</span>` : ''}
       <div class="char-bottom">
         <strong>${esc(character.name || 'Unknown')}</strong>
         <span>${esc(character.animeTitle || 'Unregistered archive')}</span>
@@ -4530,7 +4529,7 @@ function renderWork() {
             </div>
             ${pickbar('idle')}
             <div class="work-readout">
-              <div class="work-cell hi gold"><span>SHIFT REWARD</span><strong id="idle-reward">—</strong></div>
+              <div class="work-cell hi gold"><span>SHIFT REWARD</span><strong id="idle-reward">—</strong><em class="work-bonus" id="idle-bonus" hidden></em></div>
               <div class="work-cell"><span>ENERGY COST</span><strong id="idle-energy">—</strong></div>
               <div class="work-cell"><span>DURATION</span><strong id="idle-duration">—</strong></div>
               <div class="work-cell"><span>EXP GAIN</span><strong id="idle-exp">—</strong></div>
@@ -4638,7 +4637,11 @@ function syncIdleReadout() {
   const shift = (state.work?.idle || {})[$('#idle-hours')?.value || '1'] || {};
   const rewardEl = $('#idle-reward');
   if (!rewardEl) return;
-  rewardEl.textContent = currency(shift.yen || 0, 'yen');
+  // Higher-rarity characters earn a flat % bonus on top of the base shift
+  // payout (server applies the same numbers when the shift starts).
+  const bonusPct = pick ? Math.max(0, Number(state.work?.idleRarityBonus?.[pick.rarity]) || 0) : 0;
+  const boost = (value) => Math.round((Number(value) || 0) * (1 + bonusPct / 100));
+  rewardEl.textContent = currency(boost(shift.yen), 'yen');
   if (pick) {
     rewardEl.classList.remove('work-pop');
     void rewardEl.offsetWidth;
@@ -4646,7 +4649,22 @@ function syncIdleReadout() {
   }
   $('#idle-energy').textContent = `${shift.energy || 0} ENERGY`;
   $('#idle-duration').textContent = durLabel(shift.duration);
-  $('#idle-exp').textContent = `+${shift.exp || 0}`;
+  $('#idle-exp').textContent = `+${boost(shift.exp)}`;
+  // Keep the shift-length dropdown in sync so its labels match the boosted payout.
+  const hoursSel = $('#idle-hours');
+  if (hoursSel?.options?.length) {
+    const base = state.work?.idle || {};
+    [...hoursSel.options].forEach((opt) => {
+      const optionShift = base[opt.value] || {};
+      opt.textContent = `${opt.value} hour${String(opt.value) === '1' ? '' : 's'} - ${optionShift.energy || 0} ENERGY - ${currency(boost(optionShift.yen), 'yen')}`;
+    });
+  }
+  const bonusEl = $('#idle-bonus');
+  if (bonusEl) {
+    const show = Boolean(pick && bonusPct > 0);
+    bonusEl.hidden = !show;
+    bonusEl.textContent = show ? `+${bonusPct}% ${String(pick.rarity).toUpperCase()} BONUS` : '';
+  }
   const submit = $('#idle-form button[type="submit"]');
   if (submit) submit.disabled = !pick;
 }
@@ -5695,7 +5713,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=100';
+      window.location.href = '/moderation.html?v=101';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);
