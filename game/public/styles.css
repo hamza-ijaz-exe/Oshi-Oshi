@@ -533,9 +533,9 @@ select.input option { background: #171b24; }
 .char-art img { width: 100%; height: 100%; object-fit: cover; object-position: top center; transition: transform .4s ease; }
 .char-card:hover .char-art img { transform: scale(1.04); }
 .char-art::after { content: ""; position: absolute; inset: 0; background: linear-gradient(0deg, rgba(12,15,21,.97), transparent 44%); }
-.char-top { position: absolute; z-index: 2; top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; gap: 5px; }
+.char-top { position: absolute; z-index: 2; top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; gap: 5px; pointer-events: none; }
 .rarity-tag { display: inline-flex; align-items: center; min-height: 21px; padding: 3px 6px; border-radius: 5px; background: rgba(9,12,17,.7); font-family: var(--mono); font-size: 8px; font-weight: 700; letter-spacing: .04em; backdrop-filter: blur(5px); }
-.char-fav { position: absolute; z-index: 2; top: 8px; right: 8px; display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid rgba(255,255,255,.16); border-radius: 50%; background: rgba(9,12,17,.6); color: #fff; }
+.char-fav { position: absolute; z-index: 4; top: 8px; right: 8px; display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid rgba(255,255,255,.16); border-radius: 50%; background: rgba(9,12,17,.6); color: #fff; }
 .char-fav svg { width: 12px; height: 12px; }
 .char-fav.on { color: var(--red); border-color: rgba(255,100,114,.4); background: rgba(255,100,114,.16); }
 .char-bottom { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; padding: 10px; }

@@ -1732,8 +1732,8 @@ function charCard(character, options = {}) {
   return `<div class="char-card" role="button" tabindex="0" data-action="character" data-id="${attr(character.id)}" aria-label="${attr(character.name)}" style="--i:${index}">
     <div class="char-art">
       <img src="${attr(safeImage(character.image))}" alt="${attr(character.name)}" loading="lazy">
-      <button class="char-fav${character.wishlisted ? ' on' : ''}" data-action="wishlist-toggle" data-id="${attr(character.id)}" aria-label="Toggle wishlist" aria-pressed="${character.wishlisted ? 'true' : 'false'}">${icon('heart')}</button>
       <div class="char-top"><span class="rarity-tag ${rarityClass(character.rarity)}">${esc(character.rarity)}</span>${options.owned ? `<span class="chip cyan">x${options.owned}</span>` : ''}</div>
+      <button class="char-fav${character.wishlisted ? ' on' : ''}" data-action="wishlist-toggle" data-id="${attr(character.id)}" aria-label="Toggle wishlist" aria-pressed="${character.wishlisted ? 'true' : 'false'}">${icon('heart')}</button>
       <div class="char-bottom">
         <strong>${esc(character.name)}</strong>
         <span>${esc(character.animeTitle || character.roleLabel || 'Unregistered archive')}</span>
@@ -5713,7 +5713,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=101';
+      window.location.href = '/moderation.html?v=102';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);
