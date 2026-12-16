@@ -103,6 +103,7 @@ function defaults() {
       caps: { quests: 5, idle: 5 },
       consolationPct: 12,
       rarityChanceBonus: 3,
+      idleRarityBonus: { Common: 0, Rare: 25, Epic: 60, Legendary: 120 },
       minChance: 20,
       maxChance: 96
     },
@@ -121,7 +122,7 @@ function defaults() {
         expPerCorrect: 12, expFinisher: 30
       },
       multiplayer: {
-        roundMs: 20000, maxPlayers: 8, minRounds: 3, maxRounds: 15, lives: 3,
+        roundMs: 20000, revealMs: 6000, maxPlayers: 8, minRounds: 3, maxRounds: 15, lives: 3,
         maxAnte: 1000000, lobbyTtlMin: 90, stalePlayerMin: 5, rewardCooldownMin: 20,
         winnerYen: 4000, winnerExp: 120, participantYen: 1000, participantExp: 40
       }
@@ -291,6 +292,12 @@ function normalize(raw) {
     },
     consolationPct: num(sw.consolationPct, d.work.consolationPct, 0, 100),
     rarityChanceBonus: num(sw.rarityChanceBonus, d.work.rarityChanceBonus, 0, 100),
+    idleRarityBonus: {
+      Common: num(sw.idleRarityBonus?.Common, d.work.idleRarityBonus.Common, 0, 1000),
+      Rare: num(sw.idleRarityBonus?.Rare, d.work.idleRarityBonus.Rare, 0, 1000),
+      Epic: num(sw.idleRarityBonus?.Epic, d.work.idleRarityBonus.Epic, 0, 1000),
+      Legendary: num(sw.idleRarityBonus?.Legendary, d.work.idleRarityBonus.Legendary, 0, 1000)
+    },
     minChance,
     maxChance
   };
@@ -350,6 +357,7 @@ function normalize(raw) {
   const maxRounds = Math.max(minRounds, int(sp.maxRounds, ad.multiplayer.maxRounds, 1, 100));
   const multiplayer = {
     roundMs: int(sp.roundMs, ad.multiplayer.roundMs, 3000, 600000),
+    revealMs: int(sp.revealMs, ad.multiplayer.revealMs, 0, 60000),
     maxPlayers: int(sp.maxPlayers, ad.multiplayer.maxPlayers, 2, 32),
     minRounds,
     maxRounds,

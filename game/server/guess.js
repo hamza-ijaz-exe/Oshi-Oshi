@@ -420,7 +420,8 @@ function startLobby(userId, codeInput) {
       db.prepare('UPDATE guess_lobby_players SET staked = 1 WHERE lobby_code = ?').run(lobby.code);
     }
     db.prepare(`
-      UPDATE guess_lobbies SET status = 'active', round = 1, question = ?, question_at = ?, updated_at = ?, pot = ?
+      UPDATE guess_lobbies SET status = 'active', round = 1, question = ?, question_at = ?, reveal_at = 0,
+        final_round = 0, updated_at = ?, pot = ?
       WHERE code = ?
     `).run(JSON.stringify(question), stamp, stamp, ante * players.length, lobby.code);
     db.prepare(`
@@ -439,6 +440,7 @@ function answerLobby(userId, codeInput, selectedIndex) {
   autoAdvance(lobby.code);
   const fresh = lobbyRow(lobby.code);
   if (!fresh || fresh.status !== 'active') return getLobbyState(lobby.code, userId);
+  if (fresh.reveal_at) throw fail('Round is revealing the answer - wait for the next question.', 'INVALID');
   const player = playerRow(fresh.code, userId);
   if (!player) throw fail('You are not in this lobby.', 'NOT_FOUND');
   if (player.eliminated) throw fail('You are spectating this match.', 'INVALID');
@@ -447,81 +449,60 @@ function answerLobby(userId, codeInput, selectedIndex) {
   if (!question) throw fail('No round is live right now.', 'INVALID');
   const chosen = Number(selectedIndex);
   const correct = Number.isInteger(chosen) && chosen === question.answerIndex;
-  const outcome = {
-    correct,
-    answerIndex: question.answerIndex,
-    correctAnswer: question.options[question.answerIndex]
-  };
   db.prepare(`
     UPDATE guess_lobby_players
     SET answered = 1, answer_index = ?, correct = ?, answered_at = ?
     WHERE lobby_code = ? AND user_id = ?
   `).run(Number.isInteger(chosen) ? chosen : -1, correct ? 1 : 0, now(), fresh.code, userId);
   db.prepare('UPDATE guess_lobbies SET updated_at = ? WHERE code = ?').run(now(), fresh.code);
-  settleIfReady(fresh.code, fresh.question_at);
-  return { ...getLobbyState(fresh.code, userId), outcome };
+  autoAdvance(fresh.code);
+  return getLobbyState(fresh.code, userId);
 }
 
+// Two-phase rounds:
+//   answer (reveal_at = 0)  -> wait until every alive player locked in, or timeout
+//   reveal (reveal_at > 0)  -> show the correct answer + who scored, then advance
+// Nothing about correctness is leaked while the round is still open.
 function autoAdvance(code) {
   const lobby = lobbyRow(code);
   if (!lobby || lobby.status !== 'active') return;
-  const players = playerRows(lobby.code);
-  const alive = players.filter((player) => !player.eliminated);
-  if (!alive.length) {
-    settleIfReady(lobby.code, lobby.question_at);
+  if (lobby.reveal_at) {
+    if (now() - lobby.reveal_at >= config.get().arcade.multiplayer.revealMs) advanceAfterReveal(lobby);
     return;
   }
-  const allAnswered = alive.every((player) => player.answered);
-  const raceWinner = lobby.mode === 'race'
-    ? alive.filter((player) => player.answered && player.correct)
-      .sort((a, b) => a.answered_at - b.answered_at)[0]
-    : null;
-  const timedOut = now() - lobby.question_at >= MP.roundMs;
-  if (!allAnswered && !timedOut && !raceWinner) return;
-  settleIfReady(lobby.code, lobby.question_at);
-}
-
-function settleIfReady(code, questionAt) {
-  const lobby = lobbyRow(code);
-  if (!lobby || lobby.status !== 'active' || lobby.question_at !== questionAt) return;
-
   const players = playerRows(lobby.code);
   const alive = players.filter((player) => !player.eliminated);
-  const allAnswered = alive.every((player) => player.answered);
+  const allAnswered = alive.length > 0 && alive.every((player) => player.answered);
   const timedOut = now() - lobby.question_at >= MP.roundMs;
-  const raceWinner = lobby.mode === 'race'
-    ? players.filter((player) => player.answered && player.correct)
-      .sort((a, b) => a.answered_at - b.answered_at)[0]
-    : null;
-  if (!allAnswered && !timedOut && !raceWinner) return;
+  if (allAnswered || timedOut) finalizeRound(lobby, players);
+}
 
-  const question = JSON.parse(lobby.question || 'null');
+function finalizeRound(lobby, players) {
+  const fresh = lobbyRow(lobby.code);
+  if (!fresh || fresh.status !== 'active' || fresh.reveal_at) return;
+  const question = JSON.parse(fresh.question || 'null');
   const stamp = now();
-  let winnerId = null;
-
-  if (lobby.mode === 'race') {
-    const first = players
-      .filter((player) => player.answered && player.correct)
-      .sort((a, b) => a.answered_at - b.answered_at)[0];
-    winnerId = first ? first.user_id : null;
-  }
+  const correctOrder = players
+    .filter((player) => !player.eliminated && player.answered && player.correct)
+    .sort((a, b) => a.answered_at - b.answered_at);
+  const winnerId = correctOrder[0]?.user_id || null;
 
   tx(() => {
-    if (lobby.mode === 'race') {
+    if (fresh.mode === 'race') {
       if (winnerId) {
         db.prepare('UPDATE guess_lobby_players SET score = score + 1 WHERE lobby_code = ? AND user_id = ?')
-          .run(lobby.code, winnerId);
+          .run(fresh.code, winnerId);
       }
     } else {
       for (const player of players) {
         if (player.eliminated) continue;
         if (player.answered && player.correct) {
           db.prepare('UPDATE guess_lobby_players SET score = score + 100 WHERE lobby_code = ? AND user_id = ?')
-            .run(lobby.code, player.user_id);
+            .run(fresh.code, player.user_id);
         } else {
           const lives = Math.max(0, player.lives - 1);
           db.prepare('UPDATE guess_lobby_players SET lives = ?, eliminated = ? WHERE lobby_code = ? AND user_id = ?')
-            .run(lives, lives <= 0 ? 1 : 0, lobby.code, player.user_id);
+            .run(lives, lives <= 0 ? 1 : 0, fresh.code, player.user_id);
         }
       }
     }
@@ -530,30 +511,40 @@ function settleIfReady(code, questionAt) {
       db.prepare(`
         INSERT INTO guess_lobby_rounds (lobby_code, round, character_id, winner_id, created_at)
         VALUES (?, ?, ?, ?, ?)
-      `).run(lobby.code, lobby.round, question.characterId || null, winnerId, stamp);
+      `).run(fresh.code, fresh.round, question.characterId || null, winnerId, stamp);
     }
 
-    const after = playerRows(lobby.code);
+    const after = playerRows(fresh.code);
     const survivors = after.filter((player) => !player.eliminated);
-    const finished = lobby.mode === 'lms'
-      ? survivors.length <= 1 || lobby.round >= lobby.rounds
-      : lobby.round >= lobby.rounds;
+    const finalRound = fresh.mode === 'lms'
+      ? survivors.length <= 1 || fresh.round >= fresh.rounds
+      : fresh.round >= fresh.rounds;
+    db.prepare('UPDATE guess_lobbies SET reveal_at = ?, final_round = ?, updated_at = ? WHERE code = ?')
+      .run(stamp, finalRound ? 1 : 0, stamp, fresh.code);
+  });
+}
 
-    if (finished) {
-      finishLobby(lobby, after);
+function advanceAfterReveal(lobby) {
+  const fresh = lobbyRow(lobby.code);
+  if (!fresh || fresh.status !== 'active' || !fresh.reveal_at) return;
+  tx(() => {
+    if (fresh.final_round || fresh.round >= fresh.rounds) {
+      finishLobby(fresh, playerRows(fresh.code));
       return;
     }
-
-    const animeIds = lobby.anime_ids ? JSON.parse(lobby.anime_ids) : null;
+    const stamp = now();
+    const question = JSON.parse(fresh.question || 'null');
+    const animeIds = fresh.anime_ids ? JSON.parse(fresh.anime_ids) : null;
     const next = buildQuestion(characterRows(animeIds)) || question;
     db.prepare(`
-      UPDATE guess_lobbies SET round = ?, question = ?, question_at = ?, updated_at = ? WHERE code = ?
-    `).run(lobby.round + 1, JSON.stringify(next), stamp, stamp, lobby.code);
+      UPDATE guess_lobbies SET round = ?, question = ?, question_at = ?, reveal_at = 0, final_round = 0, updated_at = ?
+      WHERE code = ?
+    `).run(fresh.round + 1, JSON.stringify(next), stamp, stamp, fresh.code);
     db.prepare(`
       UPDATE guess_lobby_players
       SET answered = 0, answer_index = NULL, correct = 0, answered_at = 0
       WHERE lobby_code = ?
-    `).run(lobby.code);
+    `).run(fresh.code);
   });
 }
 
@@ -615,6 +606,9 @@ function getLobbyState(codeInput, userId) {
   db.prepare('UPDATE guess_lobby_players SET last_seen = ? WHERE lobby_code = ? AND user_id = ?')
     .run(now(), code, userId);
 
+  // Reveal phase: the round is settled but the answer + who scored stay on
+  // screen for a few seconds before the next question loads.
+  const showing = fresh.status === 'finished' || Boolean(fresh.reveal_at);
   const players = playerRows(code).map((player) => ({
     id: player.user_id,
     name: player.name,
@@ -622,10 +616,13 @@ function getLobbyState(codeInput, userId) {
     score: player.score,
     eliminated: Boolean(player.eliminated),
     answered: Boolean(player.answered),
-    correct: Boolean(player.correct),
-    answerIndex: player.user_id === userId && player.answer_index !== null && player.answer_index !== undefined
-      ? Number(player.answer_index)
-      : null,
+    // Never leak correctness while the round is still open for answers.
+    correct: showing ? Boolean(player.correct) : null,
+    answerIndex: showing
+      ? (player.answer_index !== null && player.answer_index !== undefined ? Number(player.answer_index) : null)
+      : (player.user_id === userId && player.answer_index !== null && player.answer_index !== undefined
+        ? Number(player.answer_index)
+        : null),
     staked: Boolean(player.staked),
     isHost: player.user_id === fresh.host_id,
     isMe: player.user_id === userId
@@ -637,6 +634,7 @@ function getLobbyState(codeInput, userId) {
     SELECT round, character_id, winner_id, created_at FROM guess_lobby_rounds
     WHERE lobby_code = ? ORDER BY id DESC LIMIT 4
   `).all(code).reverse();
+  const settled = roundsLog.find((entry) => Number(entry.round) === Number(fresh.round));
 
   const animeIds = fresh.anime_ids ? JSON.parse(fresh.anime_ids) : [];
   const animeTitles = animeIds.length
@@ -656,6 +654,10 @@ function getLobbyState(codeInput, userId) {
       isHost: fresh.host_id === userId,
       questionAt: fresh.question_at,
       roundMs: MP.roundMs,
+      phase: fresh.status === 'finished' ? 'finished' : fresh.reveal_at ? 'reveal' : 'answer',
+      revealAt: Number(fresh.reveal_at) || 0,
+      revealMs: config.get().arcade.multiplayer.revealMs,
+      finalRound: Boolean(fresh.final_round),
       maxPlayers: MP.maxPlayers,
       ante: Number(fresh.ante) || 0,
       pot: Number(fresh.pot) || 0,
@@ -669,10 +671,12 @@ function getLobbyState(codeInput, userId) {
       ? {
         image: question.image,
         options: question.options,
-        answerIndex: mine?.answered ? question.answerIndex : undefined
+        answerIndex: showing ? question.answerIndex : undefined,
+        correctAnswer: showing ? question.options[question.answerIndex] : undefined
       }
       : null,
-    revealed: fresh.status === 'finished' ? true : null,
+    revealed: showing ? true : null,
+    roundWinnerId: showing && settled ? settled.winner_id : null,
     roundsLog
   };
 }
@@ -711,7 +715,8 @@ function resetLobby(userId, codeInput) {
   if (lobby.host_id !== userId) throw fail('Only the host can restart the match.', 'INVALID');
   db.prepare(`
     UPDATE guess_lobbies
-    SET status = 'lobby', round = 0, question = NULL, question_at = 0, pot = 0, updated_at = ?
+    SET status = 'lobby', round = 0, question = NULL, question_at = 0, reveal_at = 0, final_round = 0,
+        pot = 0, updated_at = ?
     WHERE code = ?
   `).run(now(), lobby.code);
   db.prepare(`

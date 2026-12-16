@@ -1725,13 +1725,19 @@ function gsCategories(s) {
       gsField(`work.quests.${key}.exp`, 'EXP', s.work.quests[key].exp, { type: 'num' }),
       gsField(`work.quests.${key}.chance`, 'Base chance %', s.work.quests[key].chance, { type: 'num' })
     ])).join(''), 1)}
-    ${gsGroup('Idle shifts', 'Fixed-duration shifts. Duration in minutes; reward is paid in Yen on claim.', GS_IDLE_KEYS.map((key) => gsRow(`${key} hour`, [
+    ${gsGroup('Idle shifts', 'Fixed-duration shifts. Duration in minutes; reward is paid in Yen and EXP on claim, with the rarity bonus below added on top.', GS_IDLE_KEYS.map((key) => gsRow(`${key} hour`, [
       gsField(`work.idle.${key}.label`, 'Label', s.work.idle[key].label, { type: 'text' }),
       gsField(`work.idle.${key}.durationMin`, 'Duration (min)', s.work.idle[key].durationMin, { type: 'num' }),
       gsField(`work.idle.${key}.energy`, 'Energy', s.work.idle[key].energy, { type: 'num' }),
       gsField(`work.idle.${key}.yen`, 'Reward (Yen)', s.work.idle[key].yen, { type: 'num' }),
       gsField(`work.idle.${key}.exp`, 'EXP', s.work.idle[key].exp, { type: 'num' })
     ])).join(''), 1)}
+    ${gsGroup('Idle rarity bonus', 'Percent added to an idle shift payout and EXP based on the character rarity (Common 0% = base shift rewards).', [
+      gsField('work.idleRarityBonus.Common', 'Common +%', s.work.idleRarityBonus.Common, { type: 'num' }),
+      gsField('work.idleRarityBonus.Rare', 'Rare +%', s.work.idleRarityBonus.Rare, { type: 'num' }),
+      gsField('work.idleRarityBonus.Epic', 'Epic +%', s.work.idleRarityBonus.Epic, { type: 'num' }),
+      gsField('work.idleRarityBonus.Legendary', 'Legendary +%', s.work.idleRarityBonus.Legendary, { type: 'num' })
+    ].join(''), 4)}
     ${gsGroup('Limits & modifiers', 'Maximum active quests / idle shifts per player, failed-quest consolation %, the rarity bonus added per rarity tier to quest success chance, and the chance clamp bounds.', [
       gsField('work.caps.quests', 'Max active quests', s.work.caps.quests, { type: 'int' }),
       gsField('work.caps.idle', 'Max active idle shifts', s.work.caps.idle, { type: 'int' }),
@@ -1783,8 +1789,9 @@ function gsCategories(s) {
       gsField('arcade.marathon.expPerCorrect', 'EXP / correct', s.arcade.marathon.expPerCorrect, { type: 'num' }),
       gsField('arcade.marathon.expFinisher', 'Finisher EXP', s.arcade.marathon.expFinisher, { type: 'num' })
     ].join(''), 4)}
-    ${gsGroup('Multiplayer Guess', 'Round timer in ms. Ante cap in Yen. Lobby TTL and reward cooldown in minutes; stale player timeout also in minutes.', [
+    ${gsGroup('Multiplayer Guess', 'Round timer and reveal pause in ms (the reveal pause shows who answered correctly before the next round). Ante cap in Yen. Lobby TTL and reward cooldown in minutes; stale player timeout also in minutes.', [
       gsField('arcade.multiplayer.roundMs', 'Round timer (ms)', s.arcade.multiplayer.roundMs, { type: 'num' }),
+      gsField('arcade.multiplayer.revealMs', 'Reveal pause (ms)', s.arcade.multiplayer.revealMs, { type: 'num' }),
       gsField('arcade.multiplayer.maxPlayers', 'Max players', s.arcade.multiplayer.maxPlayers, { type: 'int' }),
       gsField('arcade.multiplayer.minRounds', 'Min rounds', s.arcade.multiplayer.minRounds, { type: 'int' }),
       gsField('arcade.multiplayer.maxRounds', 'Max rounds', s.arcade.multiplayer.maxRounds, { type: 'int' }),

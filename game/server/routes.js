@@ -108,7 +108,7 @@ function assertNotMuted(req) {
 
 // Soft-reload signal for both native shells and browsers: the client polls this
 // and shows an "UPDATE READY" chip when the build stamp changes.
-const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v98';
+const BUILD_STAMP = process.env.OSHI_BUILD || 'oshi-oshi-shell-v99';
 router.get('/version', (req, res) => {
   res.json({
     build: BUILD_STAMP,
@@ -579,7 +579,7 @@ router.get('/ping', route((req, res) => {
     return;
   }
   live.recordPresence(req, currentUser(req));
-  res.json({ ok: true, serverTime: now() });
+  res.json({ ok: true, serverTime: now(), upkeepReceipt: game.peekUpkeepReceipt(req.user.id) });
 }));
 
 router.get('/bootstrap', (req, res) => {
@@ -592,8 +592,17 @@ router.get('/bootstrap', (req, res) => {
     caps: config.caps(),
     rarity: game.RARITY,
     announcementsUnread: announcements.unreadCount(req.user.id),
-    chatUnread: chat.unreadCount(req.user.id)
+    chatUnread: chat.unreadCount(req.user.id),
+    upkeepReceipt: game.peekUpkeepReceipt(req.user.id)
   });
+});
+
+router.get('/upkeep/receipt', (req, res) => {
+  res.json({ receipt: game.peekUpkeepReceipt(req.user.id), serverTime: now() });
+});
+
+router.post('/upkeep/receipt/ack', (req, res) => {
+  res.json({ ...game.ackUpkeepReceipt(req.user.id), serverTime: now() });
 });
 
 router.get('/dashboard', (req, res) => {
@@ -622,16 +631,52 @@ router.get('/characters/search', (req, res) => {
       SELECT COUNT(*) AS count FROM character_fts f JOIN characters c ON c.id = f.rowid
       WHERE character_fts MATCH ?${whereExtra}
     `).get(...params).count;
+    if (total) {
+      rows = db.prepare(`
+        SELECT c.*, a.title_english, a.title_romaji, a.title_native, a.cover_large, a.cover_medium,
+               a.popularity AS anime_popularity, a.average_score AS anime_score
+        FROM character_fts f
+        JOIN characters c ON c.id = f.rowid
+        LEFT JOIN anime a ON a.id = c.primary_anime_id
+        WHERE character_fts MATCH ?${whereExtra}
+        ORDER BY rank LIMIT ? OFFSET ?
+      `).all(...params, limit, offset);
+    }
+  }
+
+  // The FTS index can lag behind edits/imports (or be partially rebuilt after a
+  // crash). Never tell a player "no results" while the real tables have a
+  // match: fall back to a direct, term-by-term LIKE scan across names + anime
+  // titles whenever FTS comes up empty for a real query.
+  const fallback = Boolean(q) && (!match || total === 0);
+  if (fallback) {
+    const terms = q.split(/\s+/).map((term) => term.trim()).filter(Boolean).slice(0, 6);
+    const likeEscape = (value) => value.replace(/[\\%_]/g, '\\$&');
+    const likeParams = [];
+    const termSql = terms.map((term) => {
+      const like = `%${likeEscape(term)}%`;
+      likeParams.push(like, like, like, like, like);
+      return `(c.name_full LIKE ? ESCAPE '\\' OR c.name_native LIKE ? ESCAPE '\\'
+        OR EXISTS (
+          SELECT 1 FROM appearances ap JOIN anime aa ON aa.id = ap.anime_id
+          WHERE ap.character_id = c.id
+            AND (aa.title_english LIKE ? ESCAPE '\\' OR aa.title_romaji LIKE ? ESCAPE '\\' OR aa.title_native LIKE ? ESCAPE '\\')
+        ))`;
+    });
+    const likeWhere = termSql.length ? `WHERE ${termSql.join(' AND ')}` : '';
+    const raritySql = rarityFilter ? `${likeWhere ? 'AND' : 'WHERE'} c.rarity = ?` : '';
+    const params = [...likeParams, ...(rarityFilter ? [rarityFilter] : [])];
+    total = db.prepare(`SELECT COUNT(*) AS count FROM characters c ${likeWhere} ${raritySql}`).get(...params).count;
     rows = db.prepare(`
       SELECT c.*, a.title_english, a.title_romaji, a.title_native, a.cover_large, a.cover_medium,
              a.popularity AS anime_popularity, a.average_score AS anime_score
-      FROM character_fts f
-      JOIN characters c ON c.id = f.rowid
-      LEFT JOIN anime a ON a.id = c.primary_anime_id
-      WHERE character_fts MATCH ?${whereExtra}
-      ORDER BY rank LIMIT ? OFFSET ?
+      FROM characters c LEFT JOIN anime a ON a.id = c.primary_anime_id
+      ${likeWhere} ${raritySql}
+      ORDER BY c.favourites DESC, c.id ASC LIMIT ? OFFSET ?
     `).all(...params, limit, offset);
-  } else {
+  }
+
+  if (!match && !fallback) {
     const filter = rarityFilter ? 'WHERE c.rarity = ?' : '';
     const params = rarityFilter ? [rarityFilter] : [];
     total = db.prepare(`SELECT COUNT(*) AS count FROM characters c ${filter}`).get(...params).count;
@@ -1334,6 +1379,14 @@ router.post('/chat/read', (req, res) => {
 
 router.get('/chat/giftables', (req, res) => {
   res.json({ characters: chat.findGiftables(req.user.id, req.query.q) });
+});
+
+// Ephemeral typing signal; the poll response carries the names to show.
+router.post('/chat/typing', (req, res) => {
+  if (!isMuted(req.user) && rateLimit(chatBuckets, `typing:${req.user.id}`, 45, 60 * 1000)) {
+    chat.markTyping(req.user, Boolean(req.body?.typing));
+  }
+  res.json({ ok: true });
 });
 
 router.post('/chat/messages', route((req, res) => {

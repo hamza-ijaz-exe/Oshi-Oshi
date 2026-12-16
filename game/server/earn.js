@@ -411,6 +411,11 @@ function startIdle(userId, rosterId, hours) {
   if (activeCount >= maxActive) throw new Error(`Idle limit reached (${maxActive} active).`);
   const active = db.prepare("SELECT id FROM idle_work WHERE roster_id = ? AND status = 'active'").get(rosterId);
   if (active) throw new Error('That character is already working.');
+  // Higher-rarity characters earn a percentage bonus on top of the base shift.
+  const bonusPct = Number(config.get().work.idleRarityBonus?.[roster.rarity] || 0);
+  const mult = 1 + bonusPct / 100;
+  const rewardYen = Math.round(shift.yen * mult);
+  const rewardExp = Math.round(shift.exp * mult);
   return tx(() => {
     const stamp = now();
     const info = db.prepare(`
@@ -425,8 +430,8 @@ function startIdle(userId, rosterId, hours) {
       shift.duration,
       stamp,
       stamp + shift.duration,
-      shift.yen,
-      shift.exp,
+      rewardYen,
+      rewardExp,
       stamp
     );
     db.prepare('UPDATE roster SET energy = MAX(0, energy - ?), needs_updated_at = ? WHERE id = ?')
@@ -486,6 +491,14 @@ function feedAll(userId) {
   });
 }
 
+function rosterBusyReason(rosterId) {
+  const quest = db.prepare("SELECT name FROM quests WHERE roster_id = ? AND status = 'active' LIMIT 1").get(rosterId);
+  if (quest) return `Character is out on a quest (${quest.name}) and cannot rest until it finishes.`;
+  const idle = db.prepare("SELECT id FROM idle_work WHERE roster_id = ? AND status = 'active' LIMIT 1").get(rosterId);
+  if (idle) return 'Character is on an idle shift and cannot rest until it finishes.';
+  return null;
+}
+
 function restRoster(userId, rosterId) {
   const roster = db.prepare("SELECT * FROM roster WHERE id = ? AND user_id = ? AND status = 'active'").get(rosterId, userId);
   if (!roster) throw new Error('Character not found.');
@@ -494,6 +507,8 @@ function restRoster(userId, rosterId) {
     const left = Math.ceil(((roster.rest_ends_at - stamp) / 60000));
     throw new Error(`Character is already resting (${left}m left).`);
   }
+  const busy = rosterBusyReason(rosterId);
+  if (busy) throw new Error(busy);
   const restMs = restDurationMs();
   const restEndsAt = stamp + restMs;
   db.prepare('UPDATE roster SET last_rest_at = ?, rest_ends_at = ?, last_care_at = ? WHERE id = ?')
@@ -506,16 +521,18 @@ function restAll(userId) {
   const rows = db.prepare("SELECT * FROM roster WHERE user_id = ? AND status = 'active'").all(userId);
   const stamp = now();
   let count = 0;
+  let skipped = 0;
   const update = db.prepare('UPDATE roster SET last_rest_at = ?, rest_ends_at = ?, last_care_at = ? WHERE id = ?');
   const restMs = restDurationMs();
   const restEndsAt = stamp + restMs;
   for (const row of rows) {
     if ((row.rest_ends_at || 0) > stamp) continue;
+    if (rosterBusyReason(row.id)) { skipped += 1; continue; }
     update.run(stamp, restEndsAt, stamp, row.id);
     count += 1;
   }
-  if (count) addActivity(userId, 'care', `Started rest for ${count} characters.`, { count });
-  return { count, restEndsAt, restDurationMs: restMs };
+  if (count) addActivity(userId, 'care', `Started rest for ${count} characters.`, { count, skipped });
+  return { count, skipped, restEndsAt, restDurationMs: restMs };
 }
 
 module.exports = {

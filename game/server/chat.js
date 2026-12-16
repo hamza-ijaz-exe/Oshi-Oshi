@@ -83,6 +83,34 @@ function onlineCount() {
   return db.prepare('SELECT COUNT(*) AS count FROM users WHERE last_seen >= ?').get(now() - ONLINE_WINDOW).count;
 }
 
+// Ephemeral "X is typing..." presence (in memory, short TTL).
+const TYPING_TTL = 6500;
+const typing = new Map();
+
+function markTyping(user, isTyping) {
+  if (!user?.id) return;
+  if (isTyping) {
+    const name = user.display_name || user.displayName || user.username || 'Player';
+    typing.set(String(user.id), { name: String(name), until: now() + TYPING_TTL });
+  } else {
+    typing.delete(String(user.id));
+  }
+}
+
+function typingNames(viewerId) {
+  const stamp = now();
+  const names = [];
+  for (const [id, entry] of typing) {
+    if (entry.until <= stamp) {
+      typing.delete(id);
+      continue;
+    }
+    if (id === String(viewerId)) continue;
+    names.push(entry.name);
+  }
+  return names.slice(0, 4);
+}
+
 // Unread = messages from other people past this player's last read marker.
 function unreadCount(userId) {
   return db.prepare(`
@@ -165,6 +193,7 @@ function listMessages(viewerId, options = {}) {
     changes,
     latestId: latestId(),
     online: onlineCount(),
+    typing: typingNames(viewerId),
     serverTime: now()
   };
 }
@@ -538,5 +567,7 @@ module.exports = {
   runCommand,
   postSystemMessage,
   parseAmount,
-  onlineCount
+  onlineCount,
+  markTyping,
+  typingNames
 };

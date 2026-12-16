@@ -432,13 +432,51 @@ function processUpkeep(userId) {
   } else {
     addActivity(userId, 'upkeep', `Daily upkeep paid: ${yen(paid)} for ${rows.length} character${rows.length === 1 ? '' : 's'}.`, { days: dueDays, bill, paid });
   }
+  const runawayNames = [];
   for (const characterId of ranAway) {
     const character = getCharacter(characterId);
-    notify(userId, `${character?.name_full || 'A character'} lost all trust and ran away (unpaid upkeep).`, 'danger');
-    addActivity(userId, 'runaway', `${character?.name_full || 'A character'} ran away after unpaid upkeep.`, { characterId });
+    const name = character?.name_full || 'A character';
+    runawayNames.push(name);
+    notify(userId, `${name} lost all trust and ran away (unpaid upkeep).`, 'danger');
+    addActivity(userId, 'runaway', `${name} ran away after unpaid upkeep.`, { characterId });
   }
+
+  // One-shot receipt the client shows as a popup on the next login/ping.
+  const receipt = {
+    day: today,
+    at: now(),
+    days: dueDays,
+    characters: rows.length,
+    bill,
+    paid,
+    shortfall,
+    trustLoss,
+    runaways: runawayNames
+  };
+  db.prepare(
+    'UPDATE daily_state SET last_upkeep_day = ?, upkeep_receipt = ?, upkeep_receipt_seen = 0 WHERE user_id = ?'
+  ).run(today, JSON.stringify(receipt), userId);
+
   events.emit('change', { type: 'user', userId });
   return { days: dueDays, bill, paid, shortfall, trustLoss, runaways: ranAway.length };
+}
+
+// Latest upkeep receipt, only while the player has not dismissed it yet.
+function peekUpkeepReceipt(userId) {
+  const state = ensureDaily(userId);
+  if (!state.upkeep_receipt || state.upkeep_receipt_seen) return null;
+  try {
+    const receipt = JSON.parse(state.upkeep_receipt);
+    return { ...receipt, seen: false };
+  } catch (_) {
+    return null;
+  }
+}
+
+function ackUpkeepReceipt(userId) {
+  ensureDaily(userId);
+  db.prepare('UPDATE daily_state SET upkeep_receipt_seen = 1 WHERE user_id = ?').run(userId);
+  return { ok: true };
 }
 
 function getDaily(userId) {
@@ -1501,6 +1539,9 @@ module.exports = {
   getActivity,
   getPity,
   getBootstrap,
+  processUpkeep,
+  peekUpkeepReceipt,
+  ackUpkeepReceipt,
   getWishlist,
   toggleWishlist,
   isWishlisted,

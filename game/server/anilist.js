@@ -191,8 +191,10 @@ async function searchMedia(query, page = 1, type = 'ALL') {
   }));
 }
 
+// Rebuilds the contentless search index in a single transaction. (The old
+// autocommit-per-row loop performed one disk sync per character, which is what
+// melted the CPU on large catalogues.)
 function rebuildFts() {
-  db.exec("INSERT INTO character_fts(character_fts) VALUES('delete-all')");
   const insert = db.prepare(
     'INSERT INTO character_fts (rowid, name_full, name_native, anime_title) VALUES (?, ?, ?, ?)'
   );
@@ -201,10 +203,16 @@ function rebuildFts() {
            COALESCE(a.title_english, a.title_romaji, a.title_native, '') AS anime_title
     FROM characters c LEFT JOIN anime a ON a.id = c.primary_anime_id
   `).all();
-  for (const row of rows) {
-    insert.run(row.id, row.name_full || 'Unknown', row.name_native || '', row.anime_title || '');
-  }
+  tx(() => {
+    db.exec("INSERT INTO character_fts(character_fts) VALUES('delete-all')");
+    for (const row of rows) {
+      insert.run(row.id, row.name_full || 'Unknown', row.name_native || '', row.anime_title || '');
+    }
+  });
 }
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const importState = {
   active: false,
@@ -256,16 +264,7 @@ async function importRun(id) {
   const first = await fetchPage(id, 1);
   if (!first) throw new Error('AniList media not found.');
   const pages = Math.min(40, Math.max(1, Number(first.characters?.pageInfo?.lastPage) || 1));
-  const mediaPages = [first];
-  Object.assign(importState, { phase: 'characters', page: 1, pages });
-
-  for (let page = 2; page <= pages; page += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    const next = await fetchPage(id, page);
-    if (!next) break;
-    mediaPages.push(next);
-    importState.page = page;
-  }
+  Object.assign(importState, { phase: 'characters', page: 1, pages, processed: 0 });
 
   const media = first;
   const stamp = now();
@@ -273,10 +272,13 @@ async function importRun(id) {
   const mediaType = String(media.type || '').toUpperCase() === 'MANGA' ? 'MANGA' : 'ANIME';
   const animeTitle = media.title?.english || media.title?.romaji || media.title?.native || `Media ${animeId}`;
   const releasedYear = media.seasonYear || media.startDate?.year || null;
+  const animePopularity = Number(media.popularity) || 0;
   let characterCount = 0;
   let appearanceCount = 0;
+  let processed = 0;
+  let ftsDirty = false;
 
-  importState.phase = 'indexing';
+  // Upsert the anime itself first (tiny transaction).
   tx(() => {
     db.prepare(`
       INSERT INTO anime (
@@ -337,83 +339,138 @@ async function importRun(id) {
       media.description || null,
       stamp
     );
+  });
+  await tick();
 
-    const insertCharacter = db.prepare(`
-      INSERT INTO characters (
-        id, name_full, name_native, image_large, image_medium, favourites, description,
-        site_url, primary_anime_id, primary_role, rarity, imported_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name_full = excluded.name_full,
-        name_native = excluded.name_native,
-        image_large = excluded.image_large,
-        image_medium = excluded.image_medium,
-        favourites = excluded.favourites,
-        description = excluded.description,
-        site_url = excluded.site_url,
-        primary_anime_id = excluded.primary_anime_id,
-        primary_role = excluded.primary_role,
-        rarity = excluded.rarity,
-        imported_at = excluded.imported_at
-    `);
-    const insertAppearance = db.prepare(
-      'INSERT OR IGNORE INTO appearances (anime_id, character_id, role) VALUES (?, ?, ?)'
-    );
-    const getExisting = db.prepare('SELECT * FROM characters WHERE id = ?');
-    const animePopularity = Number(media.popularity) || 0;
+  const insertCharacter = db.prepare(`
+    INSERT INTO characters (
+      id, name_full, name_native, image_large, image_medium, favourites, description,
+      site_url, primary_anime_id, primary_role, rarity, imported_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name_full = excluded.name_full,
+      name_native = excluded.name_native,
+      image_large = excluded.image_large,
+      image_medium = excluded.image_medium,
+      favourites = excluded.favourites,
+      description = excluded.description,
+      site_url = excluded.site_url,
+      primary_anime_id = excluded.primary_anime_id,
+      primary_role = excluded.primary_role,
+      rarity = excluded.rarity,
+      imported_at = excluded.imported_at
+  `);
+  const insertAppearance = db.prepare(
+    'INSERT OR IGNORE INTO appearances (anime_id, character_id, role) VALUES (?, ?, ?)'
+  );
+  const getExisting = db.prepare('SELECT * FROM characters WHERE id = ?');
+  const getAnimeInfo = db.prepare(
+    "SELECT popularity, COALESCE(title_english, title_romaji, title_native, '') AS title FROM anime WHERE id = ?"
+  );
+  const ftsDelete = db.prepare(
+    "INSERT INTO character_fts(character_fts, rowid, name_full, name_native, anime_title) VALUES('delete', ?, ?, ?, ?)"
+  );
+  const ftsInsert = db.prepare(
+    'INSERT INTO character_fts (rowid, name_full, name_native, anime_title) VALUES (?, ?, ?, ?)'
+  );
 
-    for (const data of mediaPages) {
-      for (const edge of data.characters?.edges || []) {
-        const node = edge.node;
-        if (!node?.id) continue;
-        const role = String(edge.role || 'BACKGROUND').toUpperCase();
-        const characterId = Number(node.id);
-        const existing = getExisting.get(characterId);
-        let primaryAnimeId = existing?.primary_anime_id || null;
-        let primaryRole = existing?.primary_role || null;
+  // Characters are committed in small batches with an event-loop yield between
+  // each one, so a huge anime/manga (up to 40 pages) never blocks the server
+  // long enough to trip the host's CPU watchdog. Only the imported characters
+  // touch the search index (incrementally) instead of rebuilding all 80k+ rows.
+  const API_DELAY_MS = 250;
+  const CHUNK = 20;
+  for (let page = 1; page <= pages; page += 1) {
+    let data;
+    if (page === 1) {
+      data = first;
+    } else {
+      await sleep(API_DELAY_MS);
+      data = await fetchPage(id, page).catch(() => null);
+    }
+    if (!data) break;
+    importState.page = page;
+    const edges = data.characters?.edges || [];
+    for (let index = 0; index < edges.length; index += CHUNK) {
+      const slice = edges.slice(index, index + CHUNK);
+      tx(() => {
+        for (const edge of slice) {
+          const node = edge.node;
+          if (!node?.id) continue;
+          const role = String(edge.role || 'BACKGROUND').toUpperCase();
+          const characterId = Number(node.id);
+          const existing = getExisting.get(characterId);
+          const oldTitle = existing?.primary_anime_id
+            ? (getAnimeInfo.get(existing.primary_anime_id)?.title || '')
+            : '';
+          let primaryAnimeId = existing?.primary_anime_id || null;
+          let primaryRole = existing?.primary_role || null;
 
-        if (!existing) {
-          primaryAnimeId = animeId;
-          primaryRole = role;
-        } else {
-          const existingAnime = existing.primary_anime_id
-            ? db.prepare('SELECT popularity FROM anime WHERE id = ?').get(existing.primary_anime_id)
-            : null;
-          const existingScore = roleScore(existing.primary_role) * 1e12 + (Number(existingAnime?.popularity) || 0);
-          const nextScore = roleScore(role) * 1e12 + animePopularity;
-          if (nextScore > existingScore) {
+          if (!existing) {
             primaryAnimeId = animeId;
             primaryRole = role;
+          } else {
+            const existingScore = roleScore(existing.primary_role) * 1e12 + (Number(getAnimeInfo.get(existing.primary_anime_id)?.popularity) || 0);
+            const nextScore = roleScore(role) * 1e12 + animePopularity;
+            if (nextScore > existingScore) {
+              primaryAnimeId = animeId;
+              primaryRole = role;
+            }
           }
+
+          const newName = node.name?.full || 'Unknown';
+          const newNative = node.name?.native || '';
+          insertCharacter.run(
+            characterId,
+            newName,
+            newNative,
+            node.image?.large || node.image?.medium || null,
+            node.image?.medium || null,
+            node.favourites || 0,
+            node.description || null,
+            node.siteUrl || null,
+            primaryAnimeId,
+            primaryRole,
+            rarityFor(node.favourites),
+            stamp
+          );
+          insertAppearance.run(animeId, characterId, role);
+
+          // Keep the search row in step with its character row.
+          try {
+            if (existing) ftsDelete.run(characterId, existing.name_full || 'Unknown', existing.name_native || '', oldTitle);
+            const newTitle = primaryAnimeId === animeId
+              ? animeTitle
+              : (primaryAnimeId ? (getAnimeInfo.get(primaryAnimeId)?.title || '') : '');
+            ftsInsert.run(characterId, newName, newNative, newTitle);
+          } catch (_) {
+            ftsDirty = true;
+          }
+          characterCount += 1;
+          appearanceCount += 1;
+          processed += 1;
         }
-
-        insertCharacter.run(
-          characterId,
-          node.name?.full || 'Unknown',
-          node.name?.native || null,
-          node.image?.large || node.image?.medium || null,
-          node.image?.medium || null,
-          node.favourites || 0,
-          node.description || null,
-          node.siteUrl || null,
-          primaryAnimeId,
-          primaryRole,
-          rarityFor(node.favourites),
-          stamp
-        );
-        insertAppearance.run(animeId, characterId, role);
-        characterCount += 1;
-        appearanceCount += 1;
-      }
+      });
+      importState.processed = processed;
+      await tick();
     }
+  }
 
+  tx(() => {
     db.prepare(`
       INSERT INTO anilist_imports (media_id, title, imported_at) VALUES (?, ?, ?)
       ON CONFLICT(media_id) DO UPDATE SET title = excluded.title, imported_at = excluded.imported_at
     `).run(animeId, animeTitle, stamp);
   });
+  await tick();
 
-  rebuildFts();
+  // Only fall back to a full rebuild if an incremental FTS edit was rejected.
+  if (ftsDirty) {
+    importState.phase = 'indexing';
+    await tick();
+    rebuildFts();
+    await tick();
+  }
   refreshPools();
 
   return {

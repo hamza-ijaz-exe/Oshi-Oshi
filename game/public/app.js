@@ -41,6 +41,7 @@ const state = {
   guessUnlockAt: 0,
   announceUnread: 0,
   chatUnread: 0,
+  upkeepShownDay: 0,
   socialPoll: null,
   pingTimer: null,
   pingBound: false,
@@ -49,6 +50,7 @@ const state = {
     messages: [], system: [], latestId: 0, hasMore: false, online: 0,
     replyTo: null, editing: null, draft: '', poll: null, pollBusy: false, since: 0,
     olderBusy: false, newCount: 0, busy: false,
+    typing: [], typingOn: false, typingSentAt: 0, typingTimer: null,
     search: { open: false, q: '', messages: [], busy: false },
     suggestions: { open: false, items: [], index: 0, label: '', key: '', loading: false },
     suggestTimer: null
@@ -549,9 +551,41 @@ function fillChat() {
   if (stream) stream.innerHTML = chatStreamHtml();
 }
 
-function paintChatOnline() {
-  const holder = $('#chat-online');
-  if (holder) holder.textContent = num(state.chat.online || 0);
+function paintChatTyping() {
+  const holder = $('#chat-typing');
+  if (!holder) return;
+  const names = Array.isArray(state.chat.typing) ? state.chat.typing : [];
+  if (!names.length) {
+    holder.classList.add('hidden');
+    holder.innerHTML = '';
+    return;
+  }
+  let text;
+  if (names.length === 1) text = `${names[0]} is typing`;
+  else if (names.length === 2) text = `${names[0]} and ${names[1]} are typing`;
+  else text = `${names[0]}, ${names[1]} and ${names.length - 2} more are typing`;
+  holder.classList.remove('hidden');
+  holder.innerHTML = `<i class="chat-typing-dots" aria-hidden="true"><b></b><b></b><b></b></i><span>${esc(text)}</span>`;
+}
+
+// Tell the channel this player is typing (throttled) or stopped (send/empty/leave).
+function signalChatTyping(active) {
+  const chat = state.chat;
+  if (!active) {
+    clearTimeout(chat.typingTimer);
+    chat.typingTimer = null;
+    if (!chat.typingOn) return;
+    chat.typingOn = false;
+    chat.typingSentAt = 0;
+    if (state.token) api('/chat/typing', { method: 'POST', body: { typing: false } }).catch(() => {});
+    return;
+  }
+  if (state.view !== 'chat' || !state.token) return;
+  const stamp = Date.now();
+  if (chat.typingOn && stamp - chat.typingSentAt < 2000) return;
+  chat.typingOn = true;
+  chat.typingSentAt = stamp;
+  api('/chat/typing', { method: 'POST', body: { typing: true } }).catch(() => {});
 }
 
 function renderChat() {
@@ -569,7 +603,6 @@ function renderChat() {
           </div>
         </div>
         <div class="chat-head-actions">
-          <span class="chat-online-tag"><i></i><b id="chat-online">${num(chat.online || 0)}</b> ONLINE</span>
           <button class="icon-btn" data-action="chat-search-toggle" aria-label="Search messages" title="Search messages">${icon('search')}</button>
           <button class="icon-btn" data-action="chat-reload" aria-label="Refresh chat" title="Refresh chat">${icon('refresh')}</button>
         </div>
@@ -599,6 +632,7 @@ function renderChat() {
             <button class="btn btn-primary chat-send" id="chat-send" type="submit">${icon('send')} <span id="chat-send-label">SEND</span></button>
           </div>
         </form>
+        <p class="chat-typing hidden" id="chat-typing" aria-live="polite"></p>
         <p class="chat-meta">ENTER SENDS · SHIFT+ENTER NEW LINE · ESC CANCELS · ARROWS + TAB PICK SUGGESTIONS</p>
       </div>
     </section>`;
@@ -611,6 +645,7 @@ function renderChat() {
   }
   $('#chat-log')?.addEventListener('scroll', onChatScroll, { passive: true });
   paintChatContext();
+  paintChatTyping();
   updateChatSendState();
   scrollChatToBottom();
 }
@@ -630,6 +665,7 @@ function onChatInput(event) {
   chat.draft = event.target.value;
   updateChatSendState();
   updateChatSuggestions();
+  signalChatTyping(chat.draft.trim().length > 0);
 }
 
 function onChatKeydown(event) {
@@ -813,6 +849,7 @@ async function loadChat(options = {}) {
   chat.hasMore = Boolean(data.hasMore);
   chat.latestId = Number(data.latestId) || chat.messages.reduce((max, item) => Math.max(max, item.id), 0);
   chat.online = Number(data.online) || 0;
+  chat.typing = Array.isArray(data.typing) ? data.typing : [];
   chat.since = Number(data.serverTime) || Date.now();
   chat.system = [];
   chat.replyTo = null;
@@ -833,6 +870,7 @@ function startChatPoll() {
 }
 
 function stopChatPoll() {
+  signalChatTyping(false);
   if (!state.chat.poll) return;
   clearInterval(state.chat.poll);
   state.chat.poll = null;
@@ -847,7 +885,8 @@ async function pollChat() {
     // the last sync, so another player's edit/delete lands within ~3 seconds.
     const data = await api(`/chat/messages?after=${chat.latestId || 0}&since=${chat.since || 0}`);
     chat.online = Number(data.online) || 0;
-    paintChatOnline();
+    chat.typing = Array.isArray(data.typing) ? data.typing : [];
+    paintChatTyping();
     if (data.messages?.length) {
       appendChatMessages(data.messages);
       // Staying on the channel keeps it read.
@@ -1235,6 +1274,7 @@ async function submitChat() {
     chat.draft = '';
     chat.editing = null;
     chat.replyTo = null;
+    signalChatTyping(false);
     closeChatSuggestions();
     paintChatContext();
   } catch (error) {
@@ -1434,7 +1474,46 @@ async function loadBootstrap() {
   state.chatUnread = Number(data.chatUnread) || 0;
   syncClock(data.serverTime);
   updateUser(data.user);
+  if (data.upkeepReceipt) showUpkeepReceipt(data.upkeepReceipt);
   return data;
+}
+
+// One-shot daily upkeep receipt popup (paid bill or trust lost on a shortfall).
+function showUpkeepReceipt(receipt) {
+  if (!receipt || !receipt.day || state.upkeepShownDay === receipt.day) return;
+  state.upkeepShownDay = receipt.day;
+  const shortfall = Math.max(0, Number(receipt.shortfall) || 0);
+  const paid = Math.max(0, Number(receipt.paid) || 0);
+  const bill = Math.max(0, Number(receipt.bill) || 0);
+  const days = Math.max(1, Number(receipt.days) || 1);
+  const characters = Math.max(0, Number(receipt.characters) || 0);
+  const trustLoss = Math.max(0, Number(receipt.trustLoss) || 0);
+  const runaways = Array.isArray(receipt.runaways) ? receipt.runaways.filter(Boolean) : [];
+  const rows = [
+    { label: 'Characters billed', value: `${num(characters)}${characters === 1 ? '' : ''}${days > 1 ? ` x ${days} days` : ''}` },
+    { label: 'Upkeep bill', value: currencyExact(bill, 'yen') },
+    { label: 'Paid from wallet', value: currencyExact(paid, 'yen'), tone: paid > 0 ? 'good' : '' }
+  ];
+  if (shortfall > 0) {
+    rows.push({ label: 'Unpaid shortfall', value: currencyExact(shortfall, 'yen'), tone: 'bad' });
+    rows.push({ label: 'Trust lost per character', value: `-${num(trustLoss)}`, tone: 'bad' });
+    rows.push({ label: 'Total trust lost', value: `-${num(trustLoss * characters)}`, tone: 'bad' });
+    if (runaways.length) rows.push({ label: 'Ran away', value: runaways.join(', '), tone: 'bad' });
+  }
+  const title = shortfall > 0 ? 'Upkeep could not be fully paid' : 'Daily upkeep paid';
+  const message = shortfall > 0
+    ? `Your ${num(characters)} active character${characters === 1 ? '' : 's'} each lost ${num(trustLoss)} trust${runaways.length ? ` and ${runaways.length} ran away` : ''}. Keep enough Yen before the next UTC midnight upkeep.`
+    : `While you were away, upkeep was paid automatically for your active roster${days > 1 ? ` (${days} days settled)` : ''}.`;
+  showActionPopup({
+    eyebrow: 'DAILY UPKEEP',
+    title,
+    icon: shortfall > 0 ? 'alert' : 'check',
+    tone: shortfall > 0 ? 'is-error' : '',
+    message,
+    rows,
+    okLabel: 'GOT IT',
+    onClose: () => api('/upkeep/receipt/ack', { method: 'POST' }).catch(() => {})
+  });
 }
 
 function updateAuthMode() {
@@ -2295,41 +2374,89 @@ function lobbiesHtml(list) {
 
 function mpPlayerCards(st) {
   const lms = st.lobby.mode === 'lms';
+  const revealing = st.lobby.phase === 'reveal' || st.lobby.status === 'finished';
   return st.players.map((player) => {
     const lives = lms
       ? `<span class="gm-lives">${[0, 1, 2].map((n) => `<i class="${n < player.lives ? 'on' : ''}"></i>`).join('')}</span>`
       : '';
-    return `<div class="gm-player ${player.isMe ? 'is-me' : ''} ${player.eliminated ? 'is-out' : ''}">
+    let tag = '';
+    if (player.eliminated) tag = '<span class="gm-locked-tag out">ELIMINATED</span>';
+    else if (revealing) {
+      if (player.correct) {
+        const won = lms || st.roundWinnerId === player.id;
+        tag = `<span class="gm-locked-tag correct">${icon('check')} ${won ? (lms ? '+100 CORRECT' : '+1 WINNER') : 'CORRECT'}</span>`;
+      } else if (player.answered) tag = `<span class="gm-locked-tag wrong">${icon('x')} WRONG</span>`;
+      else tag = '<span class="gm-locked-tag wait">NO ANSWER</span>';
+    } else if (player.answered) tag = `<span class="gm-locked-tag">${icon('check')} LOCKED IN</span>`;
+    return `<div class="gm-player ${player.isMe ? 'is-me' : ''} ${player.eliminated ? 'is-out' : ''} ${revealing && !player.eliminated ? (player.correct ? 'is-right' : 'is-wrong') : ''}">
       <span class="gm-player-name">${esc(player.name)}${player.isHost ? '<b class="gm-host-tag">HOST</b>' : ''}${player.staked ? '<b class="gm-stake-tag">PAID</b>' : ''}</span>
       ${lives}
       <span class="gm-score">${lms ? `${player.score} PTS` : `${player.score} WINS`}</span>
-      ${player.answered ? `<span class="gm-locked-tag">${icon('check')} LOCKED</span>` : player.eliminated ? '<span class="gm-locked-tag out">ELIMINATED</span>' : ''}
+      ${tag}
     </div>`;
   }).join('');
 }
 
+function mpRevealHtml(st) {
+  const { lobby, players, question } = st;
+  const answer = question.correctAnswer || question.options?.[question.answerIndex] || '—';
+  const lms = lobby.mode === 'lms';
+  let who;
+  if (lms) {
+    const scorers = players.filter((player) => !player.eliminated && player.correct);
+    who = scorers.length
+      ? `${scorers.map((player) => esc(player.name)).join(', ')} ${scorers.length === 1 ? 'scored' : 'scored'} +100`
+      : 'Nobody answered correctly — no points this round';
+  } else {
+    const winner = players.find((player) => player.id === st.roundWinnerId);
+    who = winner ? `${esc(winner.name)} takes the round +1` : 'Nobody answered correctly — no points this round';
+  }
+  const left = Math.max(0, Math.ceil(((lobby.revealAt || 0) + (lobby.revealMs || 0) - serverNow()) / 1000));
+  const nextLabel = lobby.finalRound ? 'FINAL RESULTS IN' : 'NEXT QUESTION IN';
+  return `<div class="gm-reveal-banner ${lms ? '' : 'is-race'}">
+    <p class="eyebrow">ROUND ${lobby.round} ANSWER</p>
+    <strong>${esc(answer)}</strong>
+    <span class="gm-reveal-who">${who}</span>
+    <span class="gm-reveal-next">${nextLabel} <b>${left}s</b></span>
+  </div>`;
+}
+
 function mpQuestionHtml(st) {
-  const { lobby, question, me } = st;
-  const locked = me?.answered || me?.eliminated;
-  const reveal = question.answerIndex !== undefined && question.answerIndex !== null;
+  const { lobby, question, me, players } = st;
+  const phase = lobby.phase || (question.answerIndex !== undefined && question.answerIndex !== null ? 'reveal' : 'answer');
+  const reveal = phase === 'reveal' || question.answerIndex !== undefined && question.answerIndex !== null;
+  const locked = me?.answered || me?.eliminated || reveal;
   const options = question.options.map((option, i) => {
     let cls = '';
     if (reveal && i === question.answerIndex) cls = 'is-correct';
     else if (reveal && me?.answerIndex === i) cls = 'is-wrong';
+    else if (!reveal && me?.answered && me?.answerIndex === i) cls = 'is-picked';
     return `<button class="gs-option ${cls}" data-action="mp-answer" data-index="${i}" ${locked ? 'disabled' : ''}><b>${String.fromCharCode(65 + i)}</b><span>${esc(option)}</span></button>`;
   }).join('');
-  return `<div class="gm-mp-stage">
+  const alive = players.filter((player) => !player.eliminated);
+  const answered = alive.filter((player) => player.answered).length;
+  const endsAt = reveal ? (lobby.revealAt || serverNow()) + (lobby.revealMs || 0) : lobby.questionAt + lobby.roundMs;
+  const note = reveal
+    ? ''
+    : me?.eliminated
+      ? '<div class="gm-flash lose">Spectating this round</div>'
+      : me?.answered
+        ? `<div class="gm-locked-note">${icon('check')} LOCKED IN — waiting for ${answered >= alive.length ? 'the reveal' : `other players (${answered}/${alive.length})`}…</div>`
+        : `<div class="gm-answer-note">${answered}/${alive.length} players answered — choose when ready</div>`;
+  return `<div class="gm-mp-stage ${reveal ? 'is-reveal' : 'is-answer'}">
     <div class="gs-art gm-mp-art">
       <img src="${attr(safeImage(question.image))}" alt="Mystery character">
       <span class="gs-scan"></span>
       <div class="gs-art-tags"><span class="chip purple">${MP_MODES[lobby.mode]}</span><span class="chip">ROUND ${lobby.round}</span></div>
     </div>
     <div class="gm-solo-side">
-      <div class="gm-roundline"><span>ROUND ${lobby.round} / ${lobby.rounds}</span><span class="gm-clock">${icon('clock')} <b data-ends="${attr(lobby.questionAt + lobby.roundMs)}">${clock(lobby.questionAt + lobby.roundMs - serverNow())}</b></span></div>
-      <div class="gs-question"><p class="eyebrow">TARGET DECRYPTION</p><h3>Who is this character?</h3></div>
-      <div class="gs-options">${options}</div>
-      ${me?.answered ? `<div class="gm-flash ${me.correct ? 'win' : 'lose'}">${me.correct ? `${icon('check')} LOCKED — CORRECT` : `${icon('x')} LOCKED — WRONG`}</div>` : ''}
-      ${me?.eliminated ? '<div class="gm-flash lose">Spectating this round</div>' : ''}
+      <div class="gm-roundline">
+        <span>ROUND ${lobby.round} / ${lobby.rounds}</span>
+        <span class="gm-clock">${icon('clock')} ${reveal ? (lobby.finalRound ? 'RESULTS' : 'NEXT') : ''} <b data-ends="${attr(endsAt)}">${clock(endsAt - serverNow())}</b></span>
+      </div>
+      <div class="gs-question"><p class="eyebrow">${reveal ? 'ROUND REVEAL' : 'TARGET DECRYPTION'}</p><h3>Who is this character?</h3></div>
+      <div class="gs-options ${reveal ? 'is-reveal' : ''}">${options}</div>
+      ${reveal ? mpRevealHtml(st) : note}
     </div>
   </div>`;
 }
@@ -2353,12 +2480,11 @@ function mpPodiumHtml(st) {
 }
 
 function mpLiveHtml(st) {
-  const out = mpState().lastOutcome;
-  const flash = out && Date.now() - out.at < 2800
-    ? `<div class="gm-flash gm-outcome ${out.correct ? 'win' : 'lose'}">${out.correct ? `${icon('check')} CORRECT` : `${icon('x')} ANSWER: ${esc(out.correctAnswer)}`}</div>`
-    : '';
   if (st.lobby.status === 'active' && st.question) {
-    return `${flash}<div class="gm-players gm-players-compact">${mpPlayerCards(st)}</div>${mpQuestionHtml(st)}`;
+    const phaseChip = st.lobby.phase === 'reveal'
+      ? `<div class="gm-phase-bar is-reveal">${icon('search')} ROUND ${st.lobby.round} REVEAL — answers are in</div>`
+      : `<div class="gm-phase-bar">${icon('clock')} ROUND ${st.lobby.round} — waiting for everyone to lock in</div>`;
+    return `${phaseChip}<div class="gm-players gm-players-compact">${mpPlayerCards(st)}</div>${mpQuestionHtml(st)}`;
   }
   if (st.lobby.status === 'finished') {
     return `${mpPodiumHtml(st)}<p class="gm-hint">${st.lobby.pot ? `Pot of <b>${currencyExact(st.lobby.pot, 'yen')}</b> collected by the winner. ` : ''}Rewards: 4,000 Yen to the winner, 1,000 Yen to every other player (20-minute reward cooldown).</p>`;
@@ -2496,10 +2622,11 @@ function paintLobbyLive(st) {
   const box = $('#gm-room-live');
   if (!box) return;
   const sig = [
-    st.lobby.status, st.lobby.round,
-    st.players.map((player) => `${player.id}:${player.lives}:${player.score}:${player.answered}:${player.correct}:${player.eliminated}`).join(','),
+    st.lobby.status, st.lobby.round, st.lobby.phase, st.lobby.finalRound ? 1 : 0,
+    st.roundWinnerId || '',
+    st.players.map((player) => `${player.id}:${player.lives}:${player.score}:${player.answered}:${player.correct}:${player.eliminated}:${player.answerIndex}`).join(','),
     st.me?.answered, st.me?.correct, st.me?.eliminated,
-    st.question?.image || ''
+    st.question?.image || '', st.question?.answerIndex ?? ''
   ].join('|');
   const mp = mpState();
   if (mp.sig === sig) return;
@@ -2728,16 +2855,6 @@ async function answerLobbyQuestion(index) {
     const fresh = await api(`/guess/lobby/${mp.lobby.lobby.code}/answer`, { method: 'POST', body: { index: Number(index) } });
     mp.lobby = fresh;
     mp.sig = '';
-    if (fresh.outcome) {
-      mp.lastOutcome = { ...fresh.outcome, at: Date.now() };
-      setTimeout(() => {
-        if (mp.lastOutcome) {
-          mp.lastOutcome = null;
-          mp.sig = '';
-          if (mp.lobby) paintLobbyLive(mp.lobby);
-        }
-      }, 2800);
-    }
     paintLobbyLive(fresh);
     if (fresh.lobby.status === 'finished') {
       mp.painted = 'finished';
@@ -4641,6 +4758,7 @@ function showActionPopup(options = {}) {
     closed = true;
     document.removeEventListener('keydown', onKey, true);
     overlay.remove();
+    if (typeof options.onClose === 'function') options.onClose();
   };
   const onKey = (event) => {
     if (event.key === 'Escape' || event.key === 'Enter') {
@@ -5576,7 +5694,7 @@ async function handleAction(button) {
   try {
     if (action === 'close-modal') return closeModal();
     if (action === 'open-moderation') {
-      window.location.href = '/moderation.html?v=98';
+      window.location.href = '/moderation.html?v=99';
       return;
     }
     if (action === 'nav-open') return setNavOpen(true);
@@ -6573,7 +6691,9 @@ function startUpdateWatch() {
 // make no other API calls, so without it an open tab would drop offline.
 function beatPresence() {
   if (!state.token) return;
-  api('/ping').catch(() => {});
+  api('/ping').then((data) => {
+    if (data?.upkeepReceipt) showUpkeepReceipt(data.upkeepReceipt);
+  }).catch(() => {});
 }
 
 function startPresencePing() {

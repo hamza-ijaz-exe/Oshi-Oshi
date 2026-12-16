@@ -643,6 +643,12 @@ function initDB() {
   if (!dailyColumns.includes('last_mp_reward_at')) {
     db.exec('ALTER TABLE daily_state ADD COLUMN last_mp_reward_at INTEGER NOT NULL DEFAULT 0');
   }
+  if (!dailyColumns.includes('upkeep_receipt')) {
+    db.exec('ALTER TABLE daily_state ADD COLUMN upkeep_receipt TEXT');
+  }
+  if (!dailyColumns.includes('upkeep_receipt_seen')) {
+    db.exec('ALTER TABLE daily_state ADD COLUMN upkeep_receipt_seen INTEGER NOT NULL DEFAULT 0');
+  }
 
   const lobbyColumns = db.prepare('PRAGMA table_info(guess_lobbies)').all().map((row) => row.name);
   if (!lobbyColumns.includes('ante')) {
@@ -650,6 +656,12 @@ function initDB() {
   }
   if (!lobbyColumns.includes('pot')) {
     db.exec('ALTER TABLE guess_lobbies ADD COLUMN pot INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!lobbyColumns.includes('reveal_at')) {
+    db.exec('ALTER TABLE guess_lobbies ADD COLUMN reveal_at INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!lobbyColumns.includes('final_round')) {
+    db.exec('ALTER TABLE guess_lobbies ADD COLUMN final_round INTEGER NOT NULL DEFAULT 0');
   }
   const lobbyPlayerColumns = db.prepare('PRAGMA table_info(guess_lobby_players)').all().map((row) => row.name);
   if (!lobbyPlayerColumns.includes('staked')) {
